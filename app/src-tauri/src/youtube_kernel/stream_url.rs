@@ -31,7 +31,8 @@ pub async fn resolve(video_id: &str) -> Result<ResolvedStream, String> {
     if video_id.is_empty() {
         return Err("empty video id".into());
     }
-    let mut last_err: Option<String> = None;
+    // Every client's failure is kept: the last one alone hid the real cause.
+    let mut errors: Vec<String> = Vec::new();
     for client in default_clients() {
         match call_player_api(client, video_id).await {
             Ok(resp) => {
@@ -47,11 +48,11 @@ pub async fn resolve(video_id: &str) -> Result<ResolvedStream, String> {
                         .as_ref()
                         .and_then(|s| s.reason.clone())
                         .unwrap_or_else(|| "unplayable".into());
-                    last_err = Some(format!("{}: {reason}", client.name));
+                    errors.push(format!("{}: {reason}", client.name));
                     continue;
                 }
                 let Some(streaming) = resp.streaming_data else {
-                    last_err = Some(format!("{}: no streaming data", client.name));
+                    errors.push(format!("{}: no streaming data", client.name));
                     continue;
                 };
                 if let Some(url) = pick_best_combined(&streaming.formats) {
@@ -60,14 +61,22 @@ pub async fn resolve(video_id: &str) -> Result<ResolvedStream, String> {
                         user_agent: client.user_agent.to_string(),
                     });
                 }
-                last_err = Some(format!("{}: no combined format", client.name));
+                errors.push(format!("{}: no combined format", client.name));
             }
             Err(e) => {
-                last_err = Some(format!("{}: {e}", client.name));
+                errors.push(format!("{}: {e}", client.name));
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| "all clients failed".into()))
+    Err(join_errors(&errors))
+}
+
+fn join_errors(errors: &[String]) -> String {
+    if errors.is_empty() {
+        "all clients failed".into()
+    } else {
+        errors.join(" | ")
+    }
 }
 
 fn pick_best_combined(formats: &[Format]) -> Option<String> {
@@ -113,6 +122,13 @@ mod tests {
     fn skips_signature_cipher_only_formats() {
         let v = vec![fmt(None, Some("video/mp4"), 720)];
         assert!(pick_best_combined(&v).is_none());
+    }
+
+    #[test]
+    fn join_errors_keeps_every_client() {
+        let e = vec!["ANDROID_VR: bot".to_string(), "IOS: no combined format".to_string()];
+        assert_eq!(join_errors(&e), "ANDROID_VR: bot | IOS: no combined format");
+        assert_eq!(join_errors(&[]), "all clients failed");
     }
 
     #[test]

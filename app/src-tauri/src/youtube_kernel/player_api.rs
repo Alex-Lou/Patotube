@@ -3,6 +3,8 @@
 // is reached (via stream_url.rs).
 #![allow(dead_code)]
 
+use std::sync::Mutex;
+
 use serde_json::{json, Value};
 
 use super::clients::ClientProfile;
@@ -26,9 +28,70 @@ pub fn http_client(user_agent: &str) -> Result<reqwest::Client, String> {
         .map_err(|e| format!("could not build http client: {e}"))
 }
 
+// Anonymous visitor id shared by every player call. Without one,
+// YouTube answers most videos with LOGIN_REQUIRED "Sign in to confirm
+// you're not a bot"; replaying the visitorData it hands back (even in
+// that refusal) unlocks them. Any valid id works, so a race between
+// concurrent writers is harmless.
+static VISITOR_DATA: Mutex<Option<String>> = Mutex::new(None);
+
+fn cached_visitor_data() -> Option<String> {
+    VISITOR_DATA.lock().ok().and_then(|v| v.clone())
+}
+
+fn store_visitor_data(value: &str) {
+    if let Ok(mut v) = VISITOR_DATA.lock() {
+        *v = Some(value.to_string());
+    }
+}
+
+fn response_visitor_data(resp: &PlayerResponse) -> Option<&str> {
+    resp.response_context
+        .as_ref()
+        .and_then(|c| c.visitor_data.as_deref())
+        .filter(|v| !v.is_empty())
+}
+
+fn is_login_required(resp: &PlayerResponse) -> bool {
+    resp.playability_status
+        .as_ref()
+        .and_then(|s| s.status.as_deref())
+        == Some("LOGIN_REQUIRED")
+}
+
+/// The visitorData to retry with, if the refusal handed back one we
+/// have not tried yet. At most one retry per call.
+fn visitor_data_for_retry(resp: &PlayerResponse, sent: Option<&str>) -> Option<String> {
+    if !is_login_required(resp) {
+        return None;
+    }
+    response_visitor_data(resp)
+        .filter(|fresh| Some(*fresh) != sent)
+        .map(String::from)
+}
+
 pub async fn call_player_api(
     client: &ClientProfile,
     video_id: &str,
+) -> Result<PlayerResponse, String> {
+    let sent = cached_visitor_data();
+    let resp = call_player_api_once(client, video_id, sent.as_deref()).await?;
+    if let Some(fresh) = visitor_data_for_retry(&resp, sent.as_deref()) {
+        store_visitor_data(&fresh);
+        return call_player_api_once(client, video_id, Some(&fresh)).await;
+    }
+    if sent.is_none() {
+        if let Some(v) = response_visitor_data(&resp) {
+            store_visitor_data(v);
+        }
+    }
+    Ok(resp)
+}
+
+async fn call_player_api_once(
+    client: &ClientProfile,
+    video_id: &str,
+    visitor_data: Option<&str>,
 ) -> Result<PlayerResponse, String> {
     let http = http_client(client.user_agent)?;
     let mut client_ctx = json!({
@@ -50,6 +113,9 @@ pub async fn call_player_api(
                 }
             }
         }
+    }
+    if let (Some(v), Some(obj)) = (visitor_data, client_ctx.as_object_mut()) {
+        obj.insert("visitorData".into(), Value::String(v.to_string()));
     }
     let body = json!({
         "context": { "client": client_ctx },
@@ -152,4 +218,32 @@ pub fn has_audio_only(resp: &PlayerResponse) -> bool {
             })
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resp(status: &str, visitor: Option<&str>) -> PlayerResponse {
+        serde_json::from_value(json!({
+            "playabilityStatus": { "status": status },
+            "responseContext": { "visitorData": visitor },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn retries_bot_check_with_returned_visitor_data() {
+        let r = resp("LOGIN_REQUIRED", Some("abc"));
+        assert_eq!(visitor_data_for_retry(&r, None).as_deref(), Some("abc"));
+        assert_eq!(visitor_data_for_retry(&r, Some("old")).as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn no_retry_when_ok_or_same_visitor_or_none_returned() {
+        assert!(visitor_data_for_retry(&resp("OK", Some("abc")), None).is_none());
+        assert!(visitor_data_for_retry(&resp("LOGIN_REQUIRED", Some("abc")), Some("abc")).is_none());
+        assert!(visitor_data_for_retry(&resp("LOGIN_REQUIRED", None), None).is_none());
+        assert!(visitor_data_for_retry(&resp("LOGIN_REQUIRED", Some("")), None).is_none());
+    }
 }

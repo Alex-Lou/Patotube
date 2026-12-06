@@ -10,6 +10,16 @@ pub struct PlayerResponse {
     pub streaming_data: Option<StreamingData>,
     #[serde(rename = "playabilityStatus")]
     pub playability_status: Option<PlayabilityStatus>,
+    #[serde(rename = "responseContext")]
+    pub response_context: Option<ResponseContext>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResponseContext {
+    /// Anonymous visitor id. Replaying it clears YouTube's
+    /// "Sign in to confirm you're not a bot" check (see player_api.rs).
+    #[serde(rename = "visitorData")]
+    pub visitor_data: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
