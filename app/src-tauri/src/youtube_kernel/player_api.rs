@@ -3,8 +3,6 @@
 // is reached (via stream_url.rs).
 #![allow(dead_code)]
 
-use std::sync::Mutex;
-
 use serde_json::{json, Value};
 
 use super::clients::ClientProfile;
@@ -28,22 +26,12 @@ pub fn http_client(user_agent: &str) -> Result<reqwest::Client, String> {
         .map_err(|e| format!("could not build http client: {e}"))
 }
 
-// Anonymous visitor id shared by every player call. Without one,
-// YouTube answers most videos with LOGIN_REQUIRED "Sign in to confirm
-// you're not a bot"; replaying the visitorData it hands back (even in
-// that refusal) unlocks them. Any valid id works, so a race between
-// concurrent writers is harmless.
-static VISITOR_DATA: Mutex<Option<String>> = Mutex::new(None);
-
-fn cached_visitor_data() -> Option<String> {
-    VISITOR_DATA.lock().ok().and_then(|v| v.clone())
-}
-
-fn store_visitor_data(value: &str) {
-    if let Ok(mut v) = VISITOR_DATA.lock() {
-        *v = Some(value.to_string());
-    }
-}
+// visitorData is sent ONLY as a second try, when YouTube answers
+// LOGIN_REQUIRED "Sign in to confirm you're not a bot": replaying the
+// visitorData of that refusal unlocks the player call. It is never sent
+// up front: v0.6.25 sent it on every call and playback broke even for
+// videos that played without it (suspected: the CDN then refuses the
+// URLs). Videos that need no visitorData take exactly the 0.6.24 path.
 
 fn response_visitor_data(resp: &PlayerResponse) -> Option<&str> {
     resp.response_context
@@ -59,33 +47,24 @@ fn is_login_required(resp: &PlayerResponse) -> bool {
         == Some("LOGIN_REQUIRED")
 }
 
-/// The visitorData to retry with, if the refusal handed back one we
-/// have not tried yet. At most one retry per call.
-fn visitor_data_for_retry(resp: &PlayerResponse, sent: Option<&str>) -> Option<String> {
+/// The visitorData to retry with: only a LOGIN_REQUIRED refusal that
+/// hands one back. At most one retry per call.
+fn visitor_data_for_retry(resp: &PlayerResponse) -> Option<String> {
     if !is_login_required(resp) {
         return None;
     }
-    response_visitor_data(resp)
-        .filter(|fresh| Some(*fresh) != sent)
-        .map(String::from)
+    response_visitor_data(resp).map(String::from)
 }
 
 pub async fn call_player_api(
     client: &ClientProfile,
     video_id: &str,
 ) -> Result<PlayerResponse, String> {
-    let sent = cached_visitor_data();
-    let resp = call_player_api_once(client, video_id, sent.as_deref()).await?;
-    if let Some(fresh) = visitor_data_for_retry(&resp, sent.as_deref()) {
-        store_visitor_data(&fresh);
-        return call_player_api_once(client, video_id, Some(&fresh)).await;
+    let resp = call_player_api_once(client, video_id, None).await?;
+    match visitor_data_for_retry(&resp) {
+        Some(visitor) => call_player_api_once(client, video_id, Some(&visitor)).await,
+        None => Ok(resp),
     }
-    if sent.is_none() {
-        if let Some(v) = response_visitor_data(&resp) {
-            store_visitor_data(v);
-        }
-    }
-    Ok(resp)
 }
 
 async fn call_player_api_once(
@@ -235,15 +214,14 @@ mod tests {
     #[test]
     fn retries_bot_check_with_returned_visitor_data() {
         let r = resp("LOGIN_REQUIRED", Some("abc"));
-        assert_eq!(visitor_data_for_retry(&r, None).as_deref(), Some("abc"));
-        assert_eq!(visitor_data_for_retry(&r, Some("old")).as_deref(), Some("abc"));
+        assert_eq!(visitor_data_for_retry(&r).as_deref(), Some("abc"));
     }
 
     #[test]
-    fn no_retry_when_ok_or_same_visitor_or_none_returned() {
-        assert!(visitor_data_for_retry(&resp("OK", Some("abc")), None).is_none());
-        assert!(visitor_data_for_retry(&resp("LOGIN_REQUIRED", Some("abc")), Some("abc")).is_none());
-        assert!(visitor_data_for_retry(&resp("LOGIN_REQUIRED", None), None).is_none());
-        assert!(visitor_data_for_retry(&resp("LOGIN_REQUIRED", Some("")), None).is_none());
+    fn no_retry_when_playable_or_no_visitor_returned() {
+        // A playable answer is used as is, visitorData or not (0.6.24 path).
+        assert!(visitor_data_for_retry(&resp("OK", Some("abc"))).is_none());
+        assert!(visitor_data_for_retry(&resp("LOGIN_REQUIRED", None)).is_none());
+        assert!(visitor_data_for_retry(&resp("LOGIN_REQUIRED", Some(""))).is_none());
     }
 }
