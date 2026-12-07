@@ -112,18 +112,19 @@ pub fn default_clients() -> Vec<&'static ClientProfile> {
         "IOS",
         "ANDROID",
         "ANDROID_MUSIC",
-        "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
     ];
     pick_in_order(&preferred)
 }
 
+// TVHTML5_SIMPLY_EMBEDDED_PLAYER is deliberately absent from both lists:
+// YouTube answers "no longer supported in this application or device",
+// and as the last fallback its error masked every real failure.
 pub fn audio_clients() -> Vec<&'static ClientProfile> {
     let preferred = [
         "ANDROID_VR",
         "ANDROID_MUSIC",
         "IOS",
         "ANDROID",
-        "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
     ];
     pick_in_order(&preferred)
 }
@@ -190,6 +191,13 @@ mod tests {
         let vr = find_client("ANDROID_VR").expect("ANDROID_VR present");
         assert!(vr.api_key.is_empty(), "ANDROID_VR must carry an empty key");
         assert_eq!(vr.version, "1.65.10");
+    }
+
+    #[test]
+    fn fallback_lists_exclude_dead_tvhtml5_client() {
+        for v in [default_clients(), audio_clients()] {
+            assert!(v.iter().all(|c| c.name != "TVHTML5_SIMPLY_EMBEDDED_PLAYER"));
+        }
     }
 
     #[test]
