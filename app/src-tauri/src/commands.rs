@@ -186,7 +186,9 @@ pub struct NativeStreamInfo {
 
 #[tauri::command]
 pub async fn get_youtube_native_stream(video_id: String) -> Result<NativeStreamInfo, String> {
-    let s = crate::youtube_kernel::stream_url::resolve(&video_id).await?;
+    // Background listening only needs the sound: an audio-only URL from
+    // VISIONOS, the one client the CDN still serves without a PoToken.
+    let s = crate::youtube_kernel::stream_url::resolve_audio(&video_id).await?;
     Ok(NativeStreamInfo {
         url: s.url,
         user_agent: s.user_agent,

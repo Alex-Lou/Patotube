@@ -10,8 +10,9 @@
 // and the URL works against the CDN with whatever User-Agent the
 // WebView ships.
 
-use super::clients::default_clients;
-use super::player_api::call_player_api;
+use super::clients::{audio_clients, default_clients};
+use super::player_api::{call_player_api, has_audio_only, resolve_player_with};
+use super::stream_pick::pick_audio;
 use super::types::Format;
 
 #[derive(Debug, Clone)]
@@ -21,6 +22,29 @@ pub struct ResolvedStream {
     /// validates UA on signed URLs, so the proxy MUST replay this
     /// when fetching upstream — not the WebView's UA.
     pub user_agent: String,
+}
+
+/// Audio-only stream for background listening (the native Android
+/// MediaPlayer plays an m4a URL as well as a combined MP4). Goes
+/// through `audio_clients()`, led by VISIONOS: since December 2026 its
+/// URLs are the only ones the CDN still serves without a PoToken, and
+/// it has no combined format, so `resolve()` cannot use it.
+pub async fn resolve_audio(video_id: &str) -> Result<ResolvedStream, String> {
+    if video_id.is_empty() {
+        return Err("empty video id".into());
+    }
+    let (resp, client) =
+        resolve_player_with(&audio_clients(), video_id, has_audio_only).await?;
+    let streaming = resp
+        .streaming_data
+        .ok_or_else(|| format!("{}: no streaming data", client.name))?;
+    let url = pick_audio(&streaming)?
+        .direct_url
+        .ok_or_else(|| format!("{}: audio stream needs a signature unlock", client.name))?;
+    Ok(ResolvedStream {
+        url,
+        user_agent: client.user_agent.to_string(),
+    })
 }
 
 pub async fn fetch_combined_stream(video_id: &str) -> Result<String, String> {

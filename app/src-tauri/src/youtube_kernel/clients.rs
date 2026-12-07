@@ -34,6 +34,23 @@ pub struct ClientProfile {
 }
 
 pub const ALL_CLIENTS: &[ClientProfile] = &[
+    // VISIONOS: since December 2026 YouTube's CDN answers 403 to the
+    // URLs of ANDROID_VR / IOS / ANDROID unless a GVS PoToken is sent.
+    // VISIONOS URLs still play without one, and need no JS player
+    // (yt-dlp 2026.12.06 made it a default client). It returns NO
+    // combined `formats[]`, only adaptive audio/video + HLS, so it
+    // serves audio-only paths (download, background listening).
+    ClientProfile {
+        name: "VISIONOS",
+        version: "1.02",
+        api_key: "", // un-keyed endpoint, like ANDROID_VR
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 \
+                     (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        client_id: "101",
+        os_name: "visionOS",
+        os_version: "26.5.23O471",
+        extra_context: Some(r#"{"deviceMake":"Apple","deviceModel":"RealityDevice17,1"}"#),
+    },
     // ANDROID_VR: most permissive client in 2026 — plain CDN URLs,
     // no PoToken / signature / API key. Version pinned at 1.65.10:
     // anything newer triggers SABR-only responses (yt-dlp ff459e5fc
@@ -121,6 +138,7 @@ pub fn default_clients() -> Vec<&'static ClientProfile> {
 // and as the last fallback its error masked every real failure.
 pub fn audio_clients() -> Vec<&'static ClientProfile> {
     let preferred = [
+        "VISIONOS",
         "ANDROID_VR",
         "ANDROID_MUSIC",
         "IOS",
@@ -171,10 +189,19 @@ mod tests {
     }
 
     #[test]
-    fn audio_clients_lead_with_android_vr() {
+    fn audio_clients_lead_with_visionos() {
+        // The only client whose CDN URLs still play without a PoToken.
         let v = audio_clients();
-        assert!(!v.is_empty());
-        assert_eq!(v[0].name, "ANDROID_VR");
+        assert_eq!(v[0].name, "VISIONOS");
+        assert_eq!(v[1].name, "ANDROID_VR");
+    }
+
+    #[test]
+    fn visionos_is_unkeyed_client_101() {
+        let c = find_client("VISIONOS").expect("VISIONOS present");
+        assert!(c.api_key.is_empty());
+        assert_eq!(c.client_id, "101");
+        assert_eq!(c.version, "1.02");
     }
 
     #[test]
