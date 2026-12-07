@@ -6,6 +6,7 @@
 import { useQueueStore } from '@/lib/core/queue';
 import {
   deleteFileNative,
+  muxAudioIntoVideoAsync,
   remuxAudioOnlyAsync,
   renameFileNative,
   scanFileNative,
@@ -49,4 +50,33 @@ export async function runAudioPostProcess(
   scanFileNative(finalPath);
 
   showSuccessToast(jobId, { ...job, filePath: finalPath }, t);
+}
+
+/** YouTube video on Android: Rust saved the picture as the job's file
+ *  and the sound next to it (`Title.audio.m4a`, see youtube_kernel
+ *  `sound_sidecar_path`). Kotlin merges them in place and deletes the
+ *  sidecar; with no sidecar (combined-MP4 fallback) it does nothing. */
+export async function runVideoPostProcess(
+  jobId: string,
+  job: DownloadJob,
+  t: TFunc,
+): Promise<void> {
+  if (job.format.kind !== 'video' || !job.filePath) return;
+
+  const queue = useQueueStore.getState();
+  const video = job.filePath;
+  const sound = withSuffixedExtension(video, '.audio', '.m4a');
+
+  queue.setStatus(jobId, 'converting');
+
+  const err = await muxAudioIntoVideoAsync(video, sound);
+  if (err) {
+    queue.setStatus(jobId, 'failed', err);
+    showFailToast(jobId, job.info.title, err, t);
+    return;
+  }
+
+  queue.setStatus(jobId, 'done');
+  scanFileNative(video);
+  showSuccessToast(jobId, job, t);
 }

@@ -6,6 +6,8 @@
 //     → FileOps.kt
 //   - Audio remux (MediaExtractor + MediaMuxer)
 //     → AudioRemuxer.kt
+//   - Picture + sound merge for video downloads
+//     → AvMuxer.kt
 //
 // Wired up in MainActivity.onWebViewCreate().
 //
@@ -210,6 +212,23 @@ class PatoMobileBridge(
             }
             postCallback(callbackId, errorMsg)
         }, "patotube-remux-$callbackId").start()
+    }
+
+    /** Merge the sound sidecar `audioPath` into the picture-only
+     *  `videoPath`, in place (see AvMuxer.kt). Same callback contract
+     *  as remuxAudioOnly. No sidecar → success, nothing done. */
+    @JavascriptInterface
+    fun muxAudioIntoVideo(videoPath: String, audioPath: String, callbackId: Int) {
+        Thread({
+            val errorMsg = try {
+                AvMuxer.muxInPlace(videoPath, audioPath)
+                ""
+            } catch (t: Throwable) {
+                Log.e(TAG, "muxAudioIntoVideo failed", t)
+                "${t.javaClass.simpleName}: ${t.message ?: "(no message)"}"
+            }
+            postCallback(callbackId, errorMsg)
+        }, "patotube-mux-$callbackId").start()
     }
 
     private fun postCallback(callbackId: Int, errorMsg: String) {

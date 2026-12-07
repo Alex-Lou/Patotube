@@ -6,9 +6,10 @@ import { clamp } from '@/lib/utils';
 import {
   isAndroid,
   hasAudioRemuxBridge,
+  hasVideoMuxBridge,
   scanFileNative,
 } from '@/lib/android/bridge';
-import { runAudioPostProcess } from './post-process';
+import { runAudioPostProcess, runVideoPostProcess } from './post-process';
 import { showFailToast, showSuccessToast, type TFunc } from './toasts';
 import { enqueueJob, retryJob } from './actions';
 
@@ -73,7 +74,7 @@ export function useDownloadEvents() {
   }, []);
 }
 
-/** `done` is final everywhere except Android audio (needs remux). */
+/** `done` is final everywhere except Android YouTube audio (remux) and video (merge). */
 async function handleDoneEvent(jobId: string, t: TFunc): Promise<void> {
   const job = useQueueStore.getState().jobs.find((j) => j.id === jobId);
   if (!job) return;
@@ -88,6 +89,18 @@ async function handleDoneEvent(jobId: string, t: TFunc): Promise<void> {
     hasAudioRemuxBridge()
   ) {
     await runAudioPostProcess(jobId, job, t);
+    return;
+  }
+
+  // YouTube video: picture and sound arrive as two files to merge.
+  if (
+    job.format.kind === 'video' &&
+    job.filePath &&
+    job.info.platform === 'youtube' &&
+    isAndroid() &&
+    hasVideoMuxBridge()
+  ) {
+    await runVideoPostProcess(jobId, job, t);
     return;
   }
 

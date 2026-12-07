@@ -15,6 +15,11 @@
 // (Linux/macOS) or `https://patostream.localhost/<video_id>`
 // (Windows). `convertFileSrc` in @tauri-apps/api/core handles the
 // platform branch automatically.
+//
+// `<video_id>` alone serves the combined MP4. `<video_id>.video` and
+// `<video_id>.audio` serve the picture and the sound of the split
+// streams (VISIONOS), which the preview plays side by side: since
+// December 2026 the CDN refuses the combined MP4 of the other clients.
 
 use std::time::{Duration, Instant};
 
@@ -22,7 +27,9 @@ use dashmap::DashMap;
 use once_cell::sync::Lazy;
 use tauri::http::{header, Method, Request, Response, StatusCode};
 
-use crate::youtube_kernel::stream_url::{resolve, ResolvedStream};
+use crate::youtube_kernel::stream_url::{
+    resolve, resolve_adaptive, ResolvedAdaptive, ResolvedStream,
+};
 
 // CDN URLs are valid for ~6h. We keep them well below to avoid
 // serving a stale signature on the edge of expiry.
@@ -51,6 +58,24 @@ struct CacheEntry {
 
 static CACHE: Lazy<DashMap<String, CacheEntry>> = Lazy::new(DashMap::new);
 
+#[derive(Clone)]
+struct AdaptiveEntry {
+    stream: ResolvedAdaptive,
+    inserted: Instant,
+}
+
+/// Split picture + sound, one entry per video: the <video> and the
+/// <audio> of one preview share a single player-API call.
+static ADAPTIVE_CACHE: Lazy<DashMap<String, AdaptiveEntry>> = Lazy::new(DashMap::new);
+
+/// Which stream of a video a patostream request wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamKind {
+    Combined,
+    Video,
+    Audio,
+}
+
 // Shared HTTP client — connection pooling + DNS cache survive
 // across the chatty Range requests a <video> tag fires.
 static HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
@@ -71,8 +96,8 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         return cors_preflight();
     }
 
-    let video_id = match extract_video_id(&request) {
-        Some(id) => id,
+    let (video_id, kind) = match extract_target(&request) {
+        Some(t) => t,
         None => return error(StatusCode::BAD_REQUEST, "missing video id"),
     };
 
@@ -96,11 +121,18 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         if attempt == 1 {
             // Drop the cache so get_or_resolve goes back to the
             // YouTube player API for a fresh signed URL.
-            CACHE.remove(&video_id);
+            match kind {
+                StreamKind::Combined => {
+                    CACHE.remove(&video_id);
+                }
+                StreamKind::Video | StreamKind::Audio => {
+                    ADAPTIVE_CACHE.remove(&video_id);
+                }
+            }
         }
 
-        let stream = match get_or_resolve(&video_id).await {
-            Ok(s) => s,
+        let (url, user_agent) = match upstream_for(&video_id, kind).await {
+            Ok(u) => u,
             Err(e) => {
                 last_error = format!("resolve: {e}");
                 continue;
@@ -108,8 +140,8 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         };
 
         let req = HTTP_CLIENT
-            .get(&stream.url)
-            .header(header::USER_AGENT, &stream.user_agent)
+            .get(&url)
+            .header(header::USER_AGENT, &user_agent)
             .header(header::RANGE, &clamped_range);
 
         let resp = match req.send().await {
@@ -193,10 +225,62 @@ fn clamp_range(incoming: Option<&str>) -> String {
     format!("bytes={start}-{end}")
 }
 
-fn extract_video_id(request: &Request<Vec<u8>>) -> Option<String> {
-    let path = request.uri().path();
-    let id = path.trim_matches('/').split('/').last()?;
-    is_valid_video_id(id).then(|| id.to_string())
+fn extract_target(request: &Request<Vec<u8>>) -> Option<(String, StreamKind)> {
+    let last = request.uri().path().trim_matches('/').split('/').last()?;
+    parse_target(last)
+}
+
+/// `<id>` → combined, `<id>.video` → picture, `<id>.audio` → sound.
+fn parse_target(segment: &str) -> Option<(String, StreamKind)> {
+    let (id, kind) = match segment.split_once('.') {
+        None => (segment, StreamKind::Combined),
+        Some((id, "video")) => (id, StreamKind::Video),
+        Some((id, "audio")) => (id, StreamKind::Audio),
+        Some(_) => return None,
+    };
+    is_valid_video_id(id).then(|| (id.to_string(), kind))
+}
+
+/// Signed CDN URL + the User-Agent to replay for it.
+async fn upstream_for(video_id: &str, kind: StreamKind) -> Result<(String, String), String> {
+    match kind {
+        StreamKind::Combined => {
+            let s = get_or_resolve(video_id).await?;
+            Ok((s.url, s.user_agent))
+        }
+        StreamKind::Video => {
+            let s = get_or_resolve_adaptive(video_id).await?;
+            Ok((s.video_url, s.user_agent))
+        }
+        StreamKind::Audio => {
+            let s = get_or_resolve_adaptive(video_id).await?;
+            Ok((s.audio_url, s.user_agent))
+        }
+    }
+}
+
+/// Resolves (and caches) the preview's split streams before the
+/// <video> mounts, so a clean error shows first and the proxy requests
+/// that follow reuse this player-API call. Returns the picture URL.
+pub async fn warm_adaptive(video_id: &str) -> Result<String, String> {
+    Ok(get_or_resolve_adaptive(video_id).await?.video_url)
+}
+
+async fn get_or_resolve_adaptive(video_id: &str) -> Result<ResolvedAdaptive, String> {
+    if let Some(entry) = ADAPTIVE_CACHE.get(video_id) {
+        if entry.inserted.elapsed() < CACHE_TTL {
+            return Ok(entry.stream.clone());
+        }
+    }
+    let stream = resolve_adaptive(video_id).await?;
+    ADAPTIVE_CACHE.insert(
+        video_id.to_string(),
+        AdaptiveEntry {
+            stream: stream.clone(),
+            inserted: Instant::now(),
+        },
+    );
+    Ok(stream)
 }
 
 /// YouTube ids are exactly 11 chars of `[A-Za-z0-9_-]`. Anything else
@@ -253,6 +337,25 @@ mod tests {
         assert!(!is_valid_video_id("short"));
         assert!(!is_valid_video_id("dQw4w9WgXcQx"));
         assert!(!is_valid_video_id("../../etc/p"));
+    }
+
+    #[test]
+    fn parse_target_reads_stream_kind() {
+        assert_eq!(
+            parse_target("dQw4w9WgXcQ"),
+            Some(("dQw4w9WgXcQ".into(), StreamKind::Combined))
+        );
+        assert_eq!(
+            parse_target("dQw4w9WgXcQ.video"),
+            Some(("dQw4w9WgXcQ".into(), StreamKind::Video))
+        );
+        assert_eq!(
+            parse_target("dQw4w9WgXcQ.audio"),
+            Some(("dQw4w9WgXcQ".into(), StreamKind::Audio))
+        );
+        assert_eq!(parse_target("dQw4w9WgXcQ.mp3"), None);
+        assert_eq!(parse_target("short.video"), None);
+        assert_eq!(parse_target("../../etc/p"), None);
     }
 
     #[test]

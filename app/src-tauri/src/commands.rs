@@ -170,7 +170,11 @@ pub async fn search_youtube(
 
 #[tauri::command]
 pub async fn get_youtube_stream_url(video_id: String) -> Result<String, String> {
-    crate::youtube_kernel::stream_url::fetch_combined_stream(&video_id).await
+    // The preview plays the split picture + sound through patostream
+    // (`<id>.video` / `<id>.audio`): resolve them now, warming the
+    // proxy cache. The combined MP4 is refused by the CDN since
+    // December 2026.
+    crate::stream_proxy::warm_adaptive(&video_id).await
 }
 
 #[derive(serde::Serialize)]
