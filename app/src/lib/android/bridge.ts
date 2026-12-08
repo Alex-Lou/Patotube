@@ -15,6 +15,10 @@ interface PatoMobileBridge {
   readFileBase64(path: string): string | null;
   // Calls window.__patotubeFFmpegCallback(id, { error }) on completion (error === "" on success).
   remuxAudioOnly(srcPath: string, dstPath: string, callbackId: number): void;
+  /** Merges the sound sidecar into the picture-only MP4, in place, and
+   *  deletes the sidecar (AvMuxer.kt). Same callback as remuxAudioOnly.
+   *  No sidecar → success, nothing done. */
+  muxAudioIntoVideo(videoPath: string, audioPath: string, callbackId: number): void;
   /** Lets Kotlin know if a <video>/<audio> element is currently
    *  playing — keeps the WebView alive while the app is in background. */
   setMediaPlaying(playing: boolean): void;
@@ -79,6 +83,10 @@ export const hasNativeBridge = (): boolean =>
 /** Lets older APKs fall back to "deliver source as-is" if remux is missing. */
 export const hasAudioRemuxBridge = (): boolean =>
   hasNativeBridge() && typeof window.PatoMobile?.remuxAudioOnly === 'function';
+
+/** APKs older than the split picture+sound downloads lack the merger. */
+export const hasVideoMuxBridge = (): boolean =>
+  hasNativeBridge() && typeof window.PatoMobile?.muxAudioIntoVideo === 'function';
 
 export function openFileNative(path: string): boolean {
   return window.PatoMobile?.openFile(path) === true;
@@ -303,5 +311,15 @@ export function remuxAudioOnlyAsync(
   return callBridgeAsync(
     (id) => window.PatoMobile!.remuxAudioOnly(srcPath, dstPath, id),
     opts,
+  );
+}
+
+/** Merge picture + sound for a YouTube video download (see AvMuxer.kt).
+ *  Resolves with "" on success or an error message string. A long
+ *  1080p video is gigabytes to copy: allow far more than the default. */
+export function muxAudioIntoVideoAsync(videoPath: string, audioPath: string): Promise<string> {
+  return callBridgeAsync(
+    (id) => window.PatoMobile!.muxAudioIntoVideo(videoPath, audioPath, id),
+    { timeoutMs: 30 * 60 * 1000 },
   );
 }

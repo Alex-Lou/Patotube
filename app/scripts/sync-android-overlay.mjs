@@ -39,20 +39,33 @@ if (!existsSync(overlayRoot)) {
 }
 
 let copied = 0;
-function walk(dir) {
+function walk(dir, fromRoot, toRoot) {
   for (const name of readdirSync(dir)) {
     const src = join(dir, name);
     const stat = statSync(src);
     if (stat.isDirectory()) {
-      walk(src);
+      walk(src, fromRoot, toRoot);
       continue;
     }
-    const rel = relative(overlayRoot, src);
-    const dst = join(targetRoot, rel);
+    const rel = relative(fromRoot, src);
+    const dst = join(toRoot, rel);
     mkdirSync(dirname(dst), { recursive: true });
     copyFileSync(src, dst);
     copied++;
   }
 }
-walk(overlayRoot);
+walk(overlayRoot, overlayRoot, targetRoot);
 console.log(`[overlay] synced ${copied} file(s) from android-overlay/ → gen/android/`);
+
+// Launcher icons: `tauri android init` writes Tauri's default icons into
+// gen/android, so a fresh clone shipped an APK with the Tauri logo. The
+// duck lives in icons/android/ (committed): drop it over the defaults.
+const iconsRoot = resolve(__dirname, '..', 'src-tauri', 'icons', 'android');
+const resRoot = join(targetRoot, 'app', 'src', 'main', 'res');
+if (!existsSync(iconsRoot)) {
+  console.error(`[overlay] missing ${iconsRoot}`);
+  process.exit(1);
+}
+copied = 0;
+walk(iconsRoot, iconsRoot, resRoot);
+console.log(`[overlay] synced ${copied} icon file(s) from icons/android/ → gen/android/app/src/main/res/`);

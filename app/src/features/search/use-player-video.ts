@@ -13,12 +13,15 @@ import { SWITCH_DELAY_MS, usePlayback, type VisibleMode } from './use-playback';
 
 export type StreamState =
   | { kind: 'loading' }
-  | { kind: 'ready'; src: string }
+  /** `audioSrc`: separate sound stream, played in sync with the <video>. */
+  | { kind: 'ready'; src: string; audioSrc?: string }
   | { kind: 'error'; message: string };
 
 /** Positions at or below this are treated as "from the start". */
 const MIN_RESUME_SEC = 0.25;
 const SLOW_LOADING_MS = 5000;
+/** Sound further than this from the picture is re-aligned (seconds). */
+const MAX_AUDIO_DRIFT_SEC = 0.3;
 
 const MEDIA_ERRORS: Record<number, string> = {
   1: 'MEDIA_ERR_ABORTED',
@@ -28,12 +31,76 @@ const MEDIA_ERRORS: Record<number, string> = {
 };
 
 // In Tauri the <video> goes through the patostream:// scheme so Rust
-// can replay the client User-Agent the CDN signed the URL for. In the
-// browser preview the mock URL is already playable.
-async function buildVideoSrc(videoId: string, mockUrl: string): Promise<string> {
-  if (!isTauri()) return mockUrl;
+// can replay the client User-Agent the CDN signed the URL for. Since
+// December 2026 YouTube only serves picture and sound apart (VISIONOS):
+// `<id>.video` feeds the <video>, `<id>.audio` a hidden <audio> kept in
+// sync. In the browser preview the mock URL is already playable.
+async function buildVideoSrc(
+  videoId: string,
+  mockUrl: string,
+): Promise<{ src: string; audioSrc?: string }> {
+  if (!isTauri()) return { src: mockUrl };
   const { convertFileSrc } = await import('@tauri-apps/api/core');
-  return convertFileSrc(videoId, 'patostream');
+  return {
+    src: convertFileSrc(`${videoId}.video`, 'patostream'),
+    audioSrc: convertFileSrc(`${videoId}.audio`, 'patostream'),
+  };
+}
+
+/** Makes `audio` follow `video` (play, pause, seek, speed, volume) and
+ *  re-aligns it when it drifts. Returns the teardown. */
+export function followVideo(video: HTMLVideoElement, audio: HTMLAudioElement): () => void {
+  const align = () => {
+    if (Math.abs(audio.currentTime - video.currentTime) > MAX_AUDIO_DRIFT_SEC) {
+      audio.currentTime = video.currentTime;
+    }
+  };
+  const play = () => {
+    align();
+    void audio.play().catch(() => { /* refused: the picture keeps going */ });
+  };
+  const handlers: Array<[keyof HTMLMediaElementEventMap, () => void]> = [
+    ['playing', play],
+    ['pause', () => audio.pause()],
+    // Picture stalls for data: hold the sound so it does not run ahead.
+    ['waiting', () => audio.pause()],
+    ['ended', () => audio.pause()],
+    ['seeked', () => {
+      audio.currentTime = video.currentTime;
+      if (!video.paused) play();
+    }],
+    ['timeupdate', () => {
+      if (!video.paused && !audio.paused) align();
+    }],
+    ['ratechange', () => {
+      audio.playbackRate = video.playbackRate;
+    }],
+    ['volumechange', () => {
+      audio.volume = video.volume;
+      audio.muted = video.muted;
+    }],
+  ];
+  audio.volume = video.volume;
+  audio.muted = video.muted;
+  audio.playbackRate = video.playbackRate;
+  for (const [name, fn] of handlers) video.addEventListener(name, fn);
+  if (!video.paused) play();
+  return () => {
+    for (const [name, fn] of handlers) video.removeEventListener(name, fn);
+    audio.pause();
+  };
+}
+
+/** The <video> only reports a generic code: ask the stream proxy for
+ *  two bytes so the error shows its real answer (status + reason). */
+export async function probeProxy(src: string): Promise<string | null> {
+  try {
+    const res = await fetch(src, { headers: { Range: 'bytes=0-1' } });
+    if (res.ok) return `proxy ${res.status} ${res.headers.get('content-type') ?? '?'}`;
+    return `proxy ${res.status}: ${(await res.text()).slice(0, 200)}`;
+  } catch (err) {
+    return `proxy unreachable: ${errorMessage(err)}`;
+  }
 }
 
 function errorMessage(err: unknown): string {
@@ -78,8 +145,8 @@ export function usePlayerVideo(track: SearchResult, startAt: number, mode: Visib
       try {
         const api = await getTauri();
         const mockUrl = await api.getYoutubeStreamUrl(track.videoId);
-        const src = await buildVideoSrc(track.videoId, mockUrl);
-        if (!cancelled) setStream({ kind: 'ready', src });
+        const srcs = await buildVideoSrc(track.videoId, mockUrl);
+        if (!cancelled) setStream({ kind: 'ready', ...srcs });
       } catch (err) {
         if (!cancelled) setStream({ kind: 'error', message: errorMessage(err) });
       }
@@ -97,6 +164,18 @@ export function usePlayerVideo(track: SearchResult, startAt: number, mode: Visib
 
   // Keeps the WebView alive while playing (foreground service + wake lock).
   useEffect(() => bindMediaPlaybackNative(videoRef.current), [stream.kind, epoch]);
+
+  // Split streams: a hidden <audio> plays the sound, slaved to the
+  // <video>. Recreated with the <video> (new epoch → fresh element).
+  const audioSrc = stream.kind === 'ready' ? stream.audioSrc : undefined;
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!audioSrc || !video) return;
+    const audio = new Audio();
+    audio.preload = 'auto';
+    audio.src = audioSrc;
+    return followVideo(video, audio);
+  }, [audioSrc, epoch]);
 
   // Android: fresh <video> when the app comes back (screen-lock cure).
   useEffect(() => {
@@ -206,7 +285,14 @@ export function usePlayerVideo(track: SearchResult, startAt: number, mode: Visib
     onError: (e: SyntheticEvent<HTMLVideoElement>) => {
       const err = e.currentTarget.error;
       const label = err ? (MEDIA_ERRORS[err.code] ?? `code ${err.code}`) : 'unknown';
-      setStream({ kind: 'error', message: err?.message ? `${label}: ${err.message}` : label });
+      const message = err?.message ? `${label}: ${err.message}` : label;
+      setStream({ kind: 'error', message });
+      const src = e.currentTarget.currentSrc;
+      if (src) {
+        void probeProxy(src).then((detail) => {
+          if (detail) setStream({ kind: 'error', message: `${message} — ${detail}` });
+        });
+      }
     },
   };
 

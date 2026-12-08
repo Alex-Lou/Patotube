@@ -10,8 +10,10 @@
 // and the URL works against the CDN with whatever User-Agent the
 // WebView ships.
 
-use super::clients::default_clients;
-use super::player_api::call_player_api;
+use super::clients::{audio_clients, default_clients};
+use super::player_api::{call_player_api, has_audio_only, resolve_player_with};
+use super::stream_pick::{pick_audio, pick_audio_m4a, pick_video_only};
+use super::types::PlayerResponse;
 use super::types::Format;
 
 #[derive(Debug, Clone)]
@@ -21,6 +23,74 @@ pub struct ResolvedStream {
     /// validates UA on signed URLs, so the proxy MUST replay this
     /// when fetching upstream — not the WebView's UA.
     pub user_agent: String,
+}
+
+/// Audio-only stream for background listening (the native Android
+/// MediaPlayer plays an m4a URL as well as a combined MP4). Goes
+/// through `audio_clients()`, led by VISIONOS: since December 2026 its
+/// URLs are the only ones the CDN still serves without a PoToken, and
+/// it has no combined format, so `resolve()` cannot use it.
+pub async fn resolve_audio(video_id: &str) -> Result<ResolvedStream, String> {
+    if video_id.is_empty() {
+        return Err("empty video id".into());
+    }
+    let (resp, client) =
+        resolve_player_with(&audio_clients(), video_id, has_audio_only).await?;
+    let streaming = resp
+        .streaming_data
+        .ok_or_else(|| format!("{}: no streaming data", client.name))?;
+    let url = pick_audio(&streaming)?
+        .direct_url
+        .ok_or_else(|| format!("{}: audio stream needs a signature unlock", client.name))?;
+    Ok(ResolvedStream {
+        url,
+        user_agent: client.user_agent.to_string(),
+    })
+}
+
+/// Picture and sound as two separate streams, for the in-app preview
+/// (a <video> for the picture, an <audio> kept in sync for the sound).
+#[derive(Debug, Clone)]
+pub struct ResolvedAdaptive {
+    pub video_url: String,
+    pub audio_url: String,
+    /// Same rule as `ResolvedStream::user_agent`: replay it upstream.
+    pub user_agent: String,
+}
+
+/// Preview picture is capped at 480p: light on data, and the proxy
+/// serves it in bounded chunks like the old 360p combined MP4.
+const PREVIEW_QUALITY: &str = "low";
+
+fn has_preview_streams(resp: &PlayerResponse) -> bool {
+    resp.streaming_data.as_ref().is_some_and(|s| {
+        pick_video_only(s, PREVIEW_QUALITY).is_some() && pick_audio_m4a(s).is_some()
+    })
+}
+
+/// Resolves the split picture + sound for the preview. VISIONOS leads
+/// (`audio_clients()`): it never offers a combined MP4, and since
+/// December 2026 it is the client whose URLs the CDN still serves.
+pub async fn resolve_adaptive(video_id: &str) -> Result<ResolvedAdaptive, String> {
+    if video_id.is_empty() {
+        return Err("empty video id".into());
+    }
+    let (resp, client) =
+        resolve_player_with(&audio_clients(), video_id, has_preview_streams).await?;
+    let streaming = resp
+        .streaming_data
+        .ok_or_else(|| format!("{}: no streaming data", client.name))?;
+    let video = pick_video_only(&streaming, PREVIEW_QUALITY)
+        .and_then(|p| p.direct_url)
+        .ok_or_else(|| format!("{}: no H.264 picture stream", client.name))?;
+    let audio = pick_audio_m4a(&streaming)
+        .and_then(|p| p.direct_url)
+        .ok_or_else(|| format!("{}: no m4a sound stream", client.name))?;
+    Ok(ResolvedAdaptive {
+        video_url: video,
+        audio_url: audio,
+        user_agent: client.user_agent.to_string(),
+    })
 }
 
 pub async fn fetch_combined_stream(video_id: &str) -> Result<String, String> {

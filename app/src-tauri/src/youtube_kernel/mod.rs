@@ -41,7 +41,7 @@ use self::player_api::{
 #[cfg(target_os = "android")]
 use crate::events::emit_status;
 #[cfg(target_os = "android")]
-use self::stream_pick::{pick_audio, pick_video};
+use self::stream_pick::{pick_audio, pick_audio_m4a, pick_video, pick_video_only};
 #[cfg(target_os = "android")]
 use self::types::PlayerResponse;
 
@@ -175,7 +175,78 @@ async fn run_download(
         FormatChoice::Video { quality } => quality,
         FormatChoice::Audio { .. } => "best".into(),
     };
+    match try_split_video(app, job_id, video_id, title, &quality, output_dir).await {
+        Ok(p) => return Ok(p),
+        Err(e) => eprintln!("[patotube] split picture+sound path failed: {e} — trying combined mp4"),
+    }
     try_combined(app, job_id, video_id, title, &quality, "mp4", output_dir).await
+}
+
+/// Video strategy since December 2026: the CDN refuses the combined MP4
+/// of ANDROID_VR / IOS / ANDROID without a PoToken, and VISIONOS (whose
+/// URLs still play) only offers picture and sound apart. Downloads the
+/// H.264 picture to `<title>.mp4`, then the AAC sound next to it as
+/// `<title>.audio.m4a`; the frontend's post-process merges the sound
+/// into the MP4 with Android's MediaMuxer and deletes the sidecar.
+#[cfg(target_os = "android")]
+async fn try_split_video(
+    app: &AppHandle,
+    job_id: &str,
+    video_id: &str,
+    title: &str,
+    quality: &str,
+    output_dir: &str,
+) -> Result<PathBuf, String> {
+    let clients = audio_clients();
+    let (resp, client) = resolve_player_with(&clients, video_id, |r| {
+        r.streaming_data
+            .as_ref()
+            .is_some_and(|s| pick_video_only(s, quality).is_some() && pick_audio_m4a(s).is_some())
+    })
+    .await?;
+    let streaming = resp
+        .streaming_data
+        .ok_or_else(|| "No streaming data".to_string())?;
+    let picture = pick_video_only(&streaming, quality)
+        .ok_or_else(|| "no H.264 picture stream".to_string())?;
+    let sound = pick_audio_m4a(&streaming).ok_or_else(|| "no m4a sound stream".to_string())?;
+    let picture_url = picture.direct_url.ok_or_else(|| "picture needs unlock".to_string())?;
+    let sound_url = sound.direct_url.ok_or_else(|| "sound needs unlock".to_string())?;
+
+    let candidates = destination_candidates(output_dir, &format!("{title}.mp4")).await?;
+    let video_path = download_stream(
+        app,
+        job_id,
+        &picture_url,
+        &candidates,
+        picture.content_length,
+        client.user_agent,
+    )
+    .await?;
+    let sound_path = sound_sidecar_path(&video_path);
+    if let Err(e) = download_stream(
+        app,
+        job_id,
+        &sound_url,
+        &[sound_path.clone()],
+        sound.content_length,
+        client.user_agent,
+    )
+    .await
+    {
+        // A picture without sound is not a usable video: drop both.
+        let _ = tokio::fs::remove_file(&video_path).await;
+        let _ = tokio::fs::remove_file(&sound_path).await;
+        return Err(e);
+    }
+    Ok(video_path)
+}
+
+/// `/d/Title.mp4` → `/d/Title.audio.m4a`. Must match the frontend's
+/// `withSuffixedExtension(path, '.audio', '.m4a')` (post-process.ts).
+#[cfg(target_os = "android")]
+fn sound_sidecar_path(video_path: &std::path::Path) -> PathBuf {
+    video_path.with_extension("audio.m4a")
 }
 
 #[cfg(target_os = "android")]

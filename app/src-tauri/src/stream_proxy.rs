@@ -15,6 +15,11 @@
 // (Linux/macOS) or `https://patostream.localhost/<video_id>`
 // (Windows). `convertFileSrc` in @tauri-apps/api/core handles the
 // platform branch automatically.
+//
+// `<video_id>` alone serves the combined MP4. `<video_id>.video` and
+// `<video_id>.audio` serve the picture and the sound of the split
+// streams (VISIONOS), which the preview plays side by side: since
+// December 2026 the CDN refuses the combined MP4 of the other clients.
 
 use std::time::{Duration, Instant};
 
@@ -22,7 +27,9 @@ use dashmap::DashMap;
 use once_cell::sync::Lazy;
 use tauri::http::{header, Method, Request, Response, StatusCode};
 
-use crate::youtube_kernel::stream_url::{resolve, ResolvedStream};
+use crate::youtube_kernel::stream_url::{
+    resolve, resolve_adaptive, ResolvedAdaptive, ResolvedStream,
+};
 
 // CDN URLs are valid for ~6h. We keep them well below to avoid
 // serving a stale signature on the edge of expiry.
@@ -43,6 +50,14 @@ const CACHE_TTL: Duration = Duration::from_secs(60 * 60 * 4);
 /// stays ~12× below the OOM threshold.
 const MAX_CHUNK_BYTES: u64 = 24 * 1024 * 1024;
 
+/// Cap for the split picture / sound streams. Their index is tiny (no
+/// big `moov`), and googlevideo throttles adaptive streams to about
+/// real-time speed when a request asks for more than ~10 MB (yt-dlp
+/// fetches them in 10 MiB chunks for that reason). Each response is
+/// buffered whole before the WebView gets a byte, so a small chunk is
+/// also what makes playback start fast.
+const ADAPTIVE_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+
 #[derive(Clone)]
 struct CacheEntry {
     stream: ResolvedStream,
@@ -50,6 +65,24 @@ struct CacheEntry {
 }
 
 static CACHE: Lazy<DashMap<String, CacheEntry>> = Lazy::new(DashMap::new);
+
+#[derive(Clone)]
+struct AdaptiveEntry {
+    stream: ResolvedAdaptive,
+    inserted: Instant,
+}
+
+/// Split picture + sound, one entry per video: the <video> and the
+/// <audio> of one preview share a single player-API call.
+static ADAPTIVE_CACHE: Lazy<DashMap<String, AdaptiveEntry>> = Lazy::new(DashMap::new);
+
+/// Which stream of a video a patostream request wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamKind {
+    Combined,
+    Video,
+    Audio,
+}
 
 // Shared HTTP client — connection pooling + DNS cache survive
 // across the chatty Range requests a <video> tag fires.
@@ -71,8 +104,8 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         return cors_preflight();
     }
 
-    let video_id = match extract_video_id(&request) {
-        Some(id) => id,
+    let (video_id, kind) = match extract_target(&request) {
+        Some(t) => t,
         None => return error(StatusCode::BAD_REQUEST, "missing video id"),
     };
 
@@ -84,7 +117,11 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
 
     // Clamp the upstream Range so each response stays ≤ MAX_CHUNK_BYTES
     // — see the const docs for the OOM rationale.
-    let clamped_range = clamp_range(range_header.as_deref());
+    let cap = match kind {
+        StreamKind::Combined => MAX_CHUNK_BYTES,
+        StreamKind::Video | StreamKind::Audio => ADAPTIVE_CHUNK_BYTES,
+    };
+    let clamped_range = clamp_range(range_header.as_deref(), cap);
 
     // Try up to twice: first with whatever's cached, then force a
     // fresh resolve if the upstream fails (transient drop, expired
@@ -96,11 +133,18 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         if attempt == 1 {
             // Drop the cache so get_or_resolve goes back to the
             // YouTube player API for a fresh signed URL.
-            CACHE.remove(&video_id);
+            match kind {
+                StreamKind::Combined => {
+                    CACHE.remove(&video_id);
+                }
+                StreamKind::Video | StreamKind::Audio => {
+                    ADAPTIVE_CACHE.remove(&video_id);
+                }
+            }
         }
 
-        let stream = match get_or_resolve(&video_id).await {
-            Ok(s) => s,
+        let (url, user_agent) = match upstream_for(&video_id, kind).await {
+            Ok(u) => u,
             Err(e) => {
                 last_error = format!("resolve: {e}");
                 continue;
@@ -108,8 +152,8 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         };
 
         let req = HTTP_CLIENT
-            .get(&stream.url)
-            .header(header::USER_AGENT, &stream.user_agent)
+            .get(&url)
+            .header(header::USER_AGENT, &user_agent)
             .header(header::RANGE, &clamped_range);
 
         let resp = match req.send().await {
@@ -167,11 +211,11 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
 }
 
 /// Parse `Range: bytes=START-END?` and rewrite the upper bound so the
-/// upstream returns at most MAX_CHUNK_BYTES. Always emits a closed
-/// range so googlevideo replies with `206 Partial Content` instead of
-/// streaming everything.
-fn clamp_range(incoming: Option<&str>) -> String {
-    let default_chunk = format!("bytes=0-{}", MAX_CHUNK_BYTES - 1);
+/// upstream returns at most `cap` bytes. Always emits a closed range so
+/// googlevideo replies with `206 Partial Content` instead of streaming
+/// everything.
+fn clamp_range(incoming: Option<&str>, cap: u64) -> String {
+    let default_chunk = format!("bytes=0-{}", cap - 1);
     let Some(raw) = incoming else { return default_chunk };
     let Some(spec) = raw.strip_prefix("bytes=") else { return default_chunk };
     // Only the first range is honoured (multi-range responses are
@@ -179,7 +223,7 @@ fn clamp_range(incoming: Option<&str>) -> String {
     let first = spec.split(',').next().unwrap_or("");
     let mut parts = first.splitn(2, '-');
     let start: u64 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-    let max_end = start.saturating_add(MAX_CHUNK_BYTES).saturating_sub(1);
+    let max_end = start.saturating_add(cap).saturating_sub(1);
     let requested_end: Option<u64> = parts
         .next()
         .and_then(|s| {
@@ -193,10 +237,62 @@ fn clamp_range(incoming: Option<&str>) -> String {
     format!("bytes={start}-{end}")
 }
 
-fn extract_video_id(request: &Request<Vec<u8>>) -> Option<String> {
-    let path = request.uri().path();
-    let id = path.trim_matches('/').split('/').last()?;
-    is_valid_video_id(id).then(|| id.to_string())
+fn extract_target(request: &Request<Vec<u8>>) -> Option<(String, StreamKind)> {
+    let last = request.uri().path().trim_matches('/').split('/').last()?;
+    parse_target(last)
+}
+
+/// `<id>` → combined, `<id>.video` → picture, `<id>.audio` → sound.
+fn parse_target(segment: &str) -> Option<(String, StreamKind)> {
+    let (id, kind) = match segment.split_once('.') {
+        None => (segment, StreamKind::Combined),
+        Some((id, "video")) => (id, StreamKind::Video),
+        Some((id, "audio")) => (id, StreamKind::Audio),
+        Some(_) => return None,
+    };
+    is_valid_video_id(id).then(|| (id.to_string(), kind))
+}
+
+/// Signed CDN URL + the User-Agent to replay for it.
+async fn upstream_for(video_id: &str, kind: StreamKind) -> Result<(String, String), String> {
+    match kind {
+        StreamKind::Combined => {
+            let s = get_or_resolve(video_id).await?;
+            Ok((s.url, s.user_agent))
+        }
+        StreamKind::Video => {
+            let s = get_or_resolve_adaptive(video_id).await?;
+            Ok((s.video_url, s.user_agent))
+        }
+        StreamKind::Audio => {
+            let s = get_or_resolve_adaptive(video_id).await?;
+            Ok((s.audio_url, s.user_agent))
+        }
+    }
+}
+
+/// Resolves (and caches) the preview's split streams before the
+/// <video> mounts, so a clean error shows first and the proxy requests
+/// that follow reuse this player-API call. Returns the picture URL.
+pub async fn warm_adaptive(video_id: &str) -> Result<String, String> {
+    Ok(get_or_resolve_adaptive(video_id).await?.video_url)
+}
+
+async fn get_or_resolve_adaptive(video_id: &str) -> Result<ResolvedAdaptive, String> {
+    if let Some(entry) = ADAPTIVE_CACHE.get(video_id) {
+        if entry.inserted.elapsed() < CACHE_TTL {
+            return Ok(entry.stream.clone());
+        }
+    }
+    let stream = resolve_adaptive(video_id).await?;
+    ADAPTIVE_CACHE.insert(
+        video_id.to_string(),
+        AdaptiveEntry {
+            stream: stream.clone(),
+            inserted: Instant::now(),
+        },
+    );
+    Ok(stream)
 }
 
 /// YouTube ids are exactly 11 chars of `[A-Za-z0-9_-]`. Anything else
@@ -256,25 +352,51 @@ mod tests {
     }
 
     #[test]
+    fn parse_target_reads_stream_kind() {
+        assert_eq!(
+            parse_target("dQw4w9WgXcQ"),
+            Some(("dQw4w9WgXcQ".into(), StreamKind::Combined))
+        );
+        assert_eq!(
+            parse_target("dQw4w9WgXcQ.video"),
+            Some(("dQw4w9WgXcQ".into(), StreamKind::Video))
+        );
+        assert_eq!(
+            parse_target("dQw4w9WgXcQ.audio"),
+            Some(("dQw4w9WgXcQ".into(), StreamKind::Audio))
+        );
+        assert_eq!(parse_target("dQw4w9WgXcQ.mp3"), None);
+        assert_eq!(parse_target("short.video"), None);
+        assert_eq!(parse_target("../../etc/p"), None);
+    }
+
+    #[test]
     fn clamp_range_defaults_to_first_chunk() {
         let expected = format!("bytes=0-{}", MAX_CHUNK_BYTES - 1);
-        assert_eq!(clamp_range(None), expected);
-        assert_eq!(clamp_range(Some("garbage")), expected);
+        assert_eq!(clamp_range(None, MAX_CHUNK_BYTES), expected);
+        assert_eq!(clamp_range(Some("garbage"), MAX_CHUNK_BYTES), expected);
     }
 
     #[test]
     fn clamp_range_caps_open_and_oversized_ranges() {
         let end = 100 + MAX_CHUNK_BYTES - 1;
-        assert_eq!(clamp_range(Some("bytes=100-")), format!("bytes=100-{end}"));
+        assert_eq!(clamp_range(Some("bytes=100-"), MAX_CHUNK_BYTES), format!("bytes=100-{end}"));
         assert_eq!(
-            clamp_range(Some(&format!("bytes=100-{}", end + 999))),
+            clamp_range(Some(&format!("bytes=100-{}", end + 999)), MAX_CHUNK_BYTES),
             format!("bytes=100-{end}")
         );
     }
 
     #[test]
+    fn adaptive_streams_get_small_chunks() {
+        let end = ADAPTIVE_CHUNK_BYTES - 1;
+        assert_eq!(clamp_range(Some("bytes=0-"), ADAPTIVE_CHUNK_BYTES), format!("bytes=0-{end}"));
+        assert!(ADAPTIVE_CHUNK_BYTES < 10 * 1024 * 1024, "stay under the throttle threshold");
+    }
+
+    #[test]
     fn clamp_range_keeps_small_ranges_and_first_of_multi() {
-        assert_eq!(clamp_range(Some("bytes=10-20")), "bytes=10-20");
-        assert_eq!(clamp_range(Some("bytes=10-20,30-40")), "bytes=10-20");
+        assert_eq!(clamp_range(Some("bytes=10-20"), MAX_CHUNK_BYTES), "bytes=10-20");
+        assert_eq!(clamp_range(Some("bytes=10-20,30-40"), MAX_CHUNK_BYTES), "bytes=10-20");
     }
 }
