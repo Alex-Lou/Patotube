@@ -93,6 +93,30 @@ export function followVideo(video: HTMLVideoElement, audio: HTMLAudioElement): (
   };
 }
 
+let mediaSeq = 0;
+
+/** A URL of its own for each media element. The stream proxy reads
+ *  only the path, so the query just keeps Chromium from tying a new
+ *  element to the pipeline of a released one on the same URL. */
+function elementUrl(src: string): string {
+  if (!isTauri()) return src;
+  mediaSeq += 1;
+  return `${src}${src.includes('?') ? '&' : '?'}p=${mediaSeq}`;
+}
+
+/** Stops an element's download for good. A paused element keeps
+ *  buffering, so the players of earlier tracks would otherwise compete
+ *  with the current one for the connection. */
+function releaseMedia(el: HTMLMediaElement) {
+  try {
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+  } catch {
+    /* already detached */
+  }
+}
+
 /** The <video> only reports a generic code: ask the stream proxy for
  *  two bytes so the error shows its real answer (status + reason). */
 export async function probeProxy(src: string): Promise<string | null> {
@@ -232,16 +256,12 @@ export function usePlayerVideo(track: SearchResult, startAt: number) {
       ['error', onError],
     ];
     for (const [name, fn] of handlers) v.addEventListener(name, fn);
-    v.setAttribute('src', src);
+    v.setAttribute('src', elementUrl(src));
     videoRef.current = v;
     setVideo(v);
     return () => {
       for (const [name, fn] of handlers) v.removeEventListener(name, fn);
-      try {
-        v.pause();
-      } catch {
-        /* already detached */
-      }
+      releaseMedia(v);
       v.remove();
       if (videoRef.current === v) videoRef.current = null;
       setVideo(null);
@@ -261,8 +281,12 @@ export function usePlayerVideo(track: SearchResult, startAt: number) {
     if (!audioSrc || !video) return;
     const audio = new Audio();
     audio.preload = 'auto';
-    audio.src = audioSrc;
-    return followVideo(video, audio);
+    audio.src = elementUrl(audioSrc);
+    const stopFollowing = followVideo(video, audio);
+    return () => {
+      stopFollowing();
+      releaseMedia(audio);
+    };
   }, [audioSrc, video]);
 
   // Android: fresh <video> when the app comes back (screen-lock cure)

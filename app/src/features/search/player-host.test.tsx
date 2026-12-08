@@ -146,6 +146,21 @@ describe('PlayerHost', () => {
     expect(video()?.getAttribute('src')).toBe('https://cdn.test/video.mp4');
   });
 
+  it('a closed player stops downloading (no stale players competing)', async () => {
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    render(<PlayerHost />);
+    act(() => usePlayback.getState().open(track));
+    const v = await playingAt(12);
+
+    act(() => usePlayback.getState().close());
+    await flush();
+
+    expect(v.paused).toBe(true);
+    expect(v.hasAttribute('src')).toBe(false);
+    expect(load).toHaveBeenCalled();
+    load.mockRestore();
+  });
+
   it('shows the resolve error instead of a dead <video>', async () => {
     api.getYoutubeStreamUrl.mockRejectedValueOnce(new Error('This video is private.'));
     render(<PlayerHost />);
