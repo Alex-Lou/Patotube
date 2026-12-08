@@ -1,0 +1,137 @@
+name: Android release APK
+
+# Rebuilds the release APK on GitHub, from any commit, exactly as the
+# release PC does: universal APK (every ABI), signed with Patotube's
+# own key, published as a *pre-release* named `Patotube.apk`. Never
+# "latest": promoting it to a real release stays a manual choice.
+#
+# Rolling back: build the old commit with a higher `version` (e.g. the
+# 0.6.26 code as 0.6.28) — phones only accept a higher versionCode.
+#
+# Needs the secret ANDROID_DEBUG_KEYSTORE_B64 (base64 of the release
+# PC's ~/.android/debug.keystore, which signs every Patotube APK).
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 'Commit, branch or tag to build'
+        required: true
+        default: main
+      version:
+        description: 'Override the version (X.Y.Z), e.g. for a rollback. Empty = keep the one in the code.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+env:
+  # SHA-256 of Patotube's signing certificate (public; pinned by WuOS).
+  EXPECTED_CERT_SHA256: 4da647bef3131a9b0962f6505dbb1e784fee27704e4345b896067b8c34c427af
+
+jobs:
+  apk:
+    name: Build + publish release APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+
+      - name: Set the version
+        id: version
+        env:
+          OVERRIDE: ${{ inputs.version }}
+        run: |
+          if [ -n "$OVERRIDE" ]; then
+            echo "$OVERRIDE" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+              || { echo "version must look like 1.2.3, got: $OVERRIDE"; exit 1; }
+            node -e '
+              const fs = require("fs"); const v = process.env.OVERRIDE;
+              for (const f of ["app/package.json", "app/src-tauri/tauri.conf.json"]) {
+                const j = JSON.parse(fs.readFileSync(f, "utf8")); j.version = v;
+                fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
+              }'
+            sed -i -E "0,/^version = \".*\"/s//version = \"$OVERRIDE\"/" app/src-tauri/Cargo.toml
+          fi
+          echo "version=$(node -p "require('./app/src-tauri/tauri.conf.json').version")" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install the signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          [ -n "$KEYSTORE_B64" ] || { echo "secret ANDROID_DEBUG_KEYSTORE_B64 is missing"; exit 1; }
+          mkdir -p ~/.android
+          echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.12.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - run: pnpm install --frozen-lockfile
+
+      # gen/android is not committed: generate it, then drop the
+      # customised Kotlin / manifest / gradle files from android-overlay.
+      - name: Generate the Android project
+        working-directory: app
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          pnpm tauri android init --ci
+          pnpm android:sync
+
+      - name: Build APK (every ABI)
+        working-directory: app
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          pnpm tauri android build --apk --ci
+
+      - name: Check the APK and its signature
+        run: |
+          apk=app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-universal-release.apk
+          test -f "$apk" || { echo "universal release APK not found"; exit 1; }
+          # Without the Rust library the app crashes on launch: never publish that.
+          unzip -l "$apk" | grep -q 'lib/arm64-v8a/libpatotube_lib.so' \
+            || { echo "APK has no arm64 libpatotube_lib.so"; exit 1; }
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          cert=$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          echo "certificate SHA-256: $cert"
+          [ "$cert" = "$EXPECTED_CERT_SHA256" ] \
+            || { echo "wrong signing certificate: phones would refuse the update"; exit 1; }
+          cp "$apk" Patotube.apk
+
+      - name: Publish pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}-rebuild.${{ github.run_number }}
+          name: v${{ steps.version.outputs.version }}-rebuild.${{ github.run_number }}
+          target_commitish: ${{ steps.version.outputs.sha }}
+          prerelease: true
+          files: Patotube.apk
+          body: |
+            **Rebuild — pre-release.** Built on GitHub from `${{ steps.version.outputs.sha }}` (asked: `${{ inputs.commit }}`), version ${{ steps.version.outputs.version }}.
+
+            Signed with Patotube's key (certificate SHA-256 `${{ env.EXPECTED_CERT_SHA256 }}`): installs over the current app.
+            To ship it, edit this release: untick "pre-release" and set it as latest.

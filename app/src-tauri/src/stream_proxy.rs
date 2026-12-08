@@ -56,7 +56,7 @@ const MAX_CHUNK_BYTES: u64 = 24 * 1024 * 1024;
 /// fetches them in 10 MiB chunks for that reason). Each response is
 /// buffered whole before the WebView gets a byte, so a small chunk is
 /// also what makes playback start fast.
-const ADAPTIVE_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const ADAPTIVE_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone)]
 struct CacheEntry {
@@ -86,7 +86,7 @@ enum StreamKind {
 
 // Shared HTTP client — connection pooling + DNS cache survive
 // across the chatty Range requests a <video> tag fires.
-static HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
+pub(crate) static HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
     reqwest::Client::builder()
         .pool_idle_timeout(Duration::from_secs(30))
         .pool_max_idle_per_host(8)
