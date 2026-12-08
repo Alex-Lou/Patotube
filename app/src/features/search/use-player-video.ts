@@ -22,8 +22,13 @@ export type StreamState =
 /** Positions at or below this are treated as "from the start". */
 const MIN_RESUME_SEC = 0.25;
 const SLOW_LOADING_MS = 5000;
-/** Sound further than this from the picture is re-aligned (seconds). */
-const MAX_AUDIO_DRIFT_SEC = 0.3;
+/** Sound further than this from the picture is snapped back (seconds). */
+const MAX_AUDIO_DRIFT_SEC = 1;
+/** A smaller drift past this is closed gently: the sound runs a little
+ *  faster or slower until it catches up, without a seek (each seek made
+ *  the sound stop and restart, an audible hiccup). */
+const SOFT_AUDIO_DRIFT_SEC = 0.1;
+const AUDIO_NUDGE = 0.05;
 
 const MEDIA_ERRORS: Record<number, string> = {
   1: 'MEDIA_ERR_ABORTED',
@@ -61,9 +66,14 @@ async function buildVideoSrc(
  *  re-aligns it when it drifts. Returns the teardown. */
 export function followVideo(video: HTMLVideoElement, audio: HTMLAudioElement): () => void {
   const align = () => {
-    if (Math.abs(audio.currentTime - video.currentTime) > MAX_AUDIO_DRIFT_SEC) {
+    const drift = audio.currentTime - video.currentTime;
+    if (Math.abs(drift) > MAX_AUDIO_DRIFT_SEC) {
       audio.currentTime = video.currentTime;
+      audio.playbackRate = video.playbackRate;
+      return;
     }
+    const nudge = Math.abs(drift) > SOFT_AUDIO_DRIFT_SEC ? (drift > 0 ? 1 - AUDIO_NUDGE : 1 + AUDIO_NUDGE) : 1;
+    audio.playbackRate = video.playbackRate * nudge;
   };
   const play = () => {
     align();
