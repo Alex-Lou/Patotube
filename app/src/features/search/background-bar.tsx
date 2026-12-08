@@ -9,6 +9,7 @@ import {
   backgroundPositionMsNative,
   endBackgroundAudioNative,
   isBackgroundPlayingNative,
+  logNative,
   stopBackgroundAudioNative,
   toggleBackgroundAudioNative,
 } from '@/lib/android/bridge';
@@ -45,6 +46,7 @@ export function BackgroundBar({ track }: { track: SearchResult }) {
   const backToVideo = () => {
     const positionMs = backgroundPositionMsNative() ?? state.positionMs ?? 0;
     const { returnTo, switchTo } = usePlayback.getState();
+    logNative(`backToVideo ${returnTo ?? 'dialog'} at ${positionMs}ms`);
     stopBackgroundAudioNative();
     switchTo(returnTo ?? 'dialog', positionMs / 1000);
   };

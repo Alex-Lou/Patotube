@@ -156,6 +156,12 @@ class PatoMobileBridge(
     @JavascriptInterface
     fun endBackgroundAudio() = MediaPlaybackService.endBackgroundAudio(context)
 
+    /** Diagnostics from the web player: a release WebView logs nothing. */
+    @JavascriptInterface
+    fun log(message: String) {
+        Log.d("PatoWeb", message.take(500))
+    }
+
     private var wakeLock: PowerManager.WakeLock? = null
 
     private fun acquireWakeLock() {

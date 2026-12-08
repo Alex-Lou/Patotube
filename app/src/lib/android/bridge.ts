@@ -22,6 +22,8 @@ interface PatoMobileBridge {
   /** Lets Kotlin know if a <video>/<audio> element is currently
    *  playing — keeps the WebView alive while the app is in background. */
   setMediaPlaying(playing: boolean): void;
+  /** Diagnostics: writes one line to logcat (tag PatoWeb). */
+  log?(message: string): void;
   /** `wanted`: leaving the app turns it into a picture-in-picture
    *  window (floating player playing, option on). `playing`: the PiP
    *  window shows a pause button, else a play button. */
@@ -154,6 +156,16 @@ export function setMediaPlayingNative(playing: boolean): void {
     window.PatoMobile?.setMediaPlaying?.(playing);
   } catch {
     /* old APKs without this binding — silent fallback */
+  }
+}
+
+/** Diagnostics: one line in Android's logcat (tag PatoWeb), where a
+ *  release WebView writes nothing of its own. No-op elsewhere. */
+export function logNative(message: string): void {
+  try {
+    window.PatoMobile?.log?.(message);
+  } catch {
+    /* old APKs without this binding */
   }
 }
 

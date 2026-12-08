@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { getTauri, isTauri, type SearchResult } from '@/lib/tauri/bindings';
-import { bindMediaPlaybackNative, hasBackgroundAudio, isAndroid } from '@/lib/android/bridge';
+import { bindMediaPlaybackNative, hasBackgroundAudio, isAndroid, logNative } from '@/lib/android/bridge';
 import { handoffToBackground } from './player-handoff';
 import { usePip } from './use-pip';
 import { usePlayback, type VisibleMode } from './use-playback';
@@ -104,6 +104,32 @@ function elementUrl(src: string): string {
   return `${src}${src.includes('?') ? '&' : '?'}p=${mediaSeq}`;
 }
 
+const TRACED_EVENTS = [
+  'loadstart', 'loadedmetadata', 'canplay', 'play', 'playing', 'waiting', 'stalled',
+  'seeking', 'seeked', 'pause', 'ended', 'error', 'abort', 'emptied',
+] as const;
+
+/** Diagnostics: logs the element's lifecycle to logcat (PatoWeb),
+ *  with the time since it was traced. Returns the teardown. */
+function traceMedia(el: HTMLMediaElement, label: string): () => void {
+  const t0 = performance.now();
+  const ranges = (r: TimeRanges) =>
+    Array.from({ length: r.length }, (_, i) => `${r.start(i).toFixed(1)}-${r.end(i).toFixed(1)}`).join(',');
+  const log = (what: string) =>
+    logNative(
+      `${label} +${Math.round(performance.now() - t0)}ms ${what} t=${el.currentTime.toFixed(1)}` +
+        ` rs=${el.readyState} ns=${el.networkState} buf=[${ranges(el.buffered)}]` +
+        (el.error ? ` err=${el.error.code}:${el.error.message}` : ''),
+    );
+  const onEvent = (e: Event) => log(e.type);
+  for (const name of TRACED_EVENTS) el.addEventListener(name, onEvent);
+  log('traced');
+  return () => {
+    log('released');
+    for (const name of TRACED_EVENTS) el.removeEventListener(name, onEvent);
+  };
+}
+
 /** Stops an element's download for good. A paused element keeps
  *  buffering, so the players of earlier tracks would otherwise compete
  *  with the current one for the connection. */
@@ -181,13 +207,17 @@ export function usePlayerVideo(track: SearchResult, startAt: number) {
   useEffect(() => {
     let cancelled = false;
     setStream({ kind: 'loading' });
+    const t0 = performance.now();
+    logNative(`resolve ${track.videoId} start`);
     (async () => {
       try {
         const api = await getTauri();
         const mockUrl = await api.getYoutubeStreamUrl(track.videoId);
         const srcs = await buildVideoSrc(track.videoId, mockUrl);
+        logNative(`resolve ${track.videoId} ok +${Math.round(performance.now() - t0)}ms`);
         if (!cancelled) setStream({ kind: 'ready', ...srcs });
       } catch (err) {
+        logNative(`resolve ${track.videoId} failed +${Math.round(performance.now() - t0)}ms: ${errorMessage(err)}`);
         if (!cancelled) setStream({ kind: 'error', message: errorMessage(err) });
       }
     })();
@@ -256,11 +286,14 @@ export function usePlayerVideo(track: SearchResult, startAt: number) {
       ['error', onError],
     ];
     for (const [name, fn] of handlers) v.addEventListener(name, fn);
+    const untrace = traceMedia(v, `video ${track.videoId}`);
+    logNative(`video ${track.videoId} created resume=${JSON.stringify(resumeRef.current)}`);
     v.setAttribute('src', elementUrl(src));
     videoRef.current = v;
     setVideo(v);
     return () => {
       for (const [name, fn] of handlers) v.removeEventListener(name, fn);
+      untrace();
       releaseMedia(v);
       v.remove();
       if (videoRef.current === v) videoRef.current = null;
@@ -281,13 +314,15 @@ export function usePlayerVideo(track: SearchResult, startAt: number) {
     if (!audioSrc || !video) return;
     const audio = new Audio();
     audio.preload = 'auto';
+    const untrace = traceMedia(audio, `audio ${track.videoId}`);
     audio.src = elementUrl(audioSrc);
     const stopFollowing = followVideo(video, audio);
     return () => {
+      untrace();
       stopFollowing();
       releaseMedia(audio);
     };
-  }, [audioSrc, video]);
+  }, [audioSrc, video, track.videoId]);
 
   // Android: fresh <video> when the app comes back (screen-lock cure)
   // — only for a stopped one: a playing <video> (kept alive, or shown
