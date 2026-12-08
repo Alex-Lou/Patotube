@@ -88,6 +88,8 @@ declare global {
     /** Called by MainActivity when the PiP window's play/pause button
      *  is tapped. */
     __patotubePipToggle?: () => void;
+    /** Set by PlayerHost: the PiP window was closed with its ✕. */
+    __patotubeOnPipClosed?: () => void;
   }
 }
 

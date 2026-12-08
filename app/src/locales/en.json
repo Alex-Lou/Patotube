@@ -128,7 +128,7 @@
     "theme": "Theme",
     "about": "About",
     "floatingOverApps": "Floating window over other apps",
-    "floatingOverAppsHint": "Leaving the app while the bubble plays keeps the video in an Android window, with play/pause. Android sets its size: pinch it to enlarge.",
+    "floatingOverAppsHint": "Leaving the app (Home or Recents) while a video plays keeps it in an Android window, with play/pause; its ✕ stops the video. Android sets its size: pinch it to enlarge.",
     "off": "Off",
     "on": "On"
   },

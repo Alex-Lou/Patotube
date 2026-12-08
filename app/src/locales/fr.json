@@ -128,7 +128,7 @@
     "theme": "Thème",
     "about": "À propos",
     "floatingOverApps": "Fenêtre flottante par-dessus les autres apps",
-    "floatingOverAppsHint": "En quittant l'app pendant que la bulle joue, la vidéo continue dans une fenêtre Android, avec lecture/pause. Sa taille est gérée par Android : pince-la pour l'agrandir.",
+    "floatingOverAppsHint": "En quittant l'app (rond ou carré) pendant qu'une vidéo joue, elle continue dans une fenêtre Android, avec lecture/pause ; sa croix arrête la vidéo. Sa taille est gérée par Android : pince-la pour l'agrandir.",
     "off": "Non",
     "on": "Oui"
   },

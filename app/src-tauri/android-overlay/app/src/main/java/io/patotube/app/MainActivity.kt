@@ -18,6 +18,7 @@ import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 
@@ -120,9 +121,9 @@ class MainActivity : TauriActivity() {
     if (PatoMobileBridge.isMediaPlaying || isInPictureInPictureMode) liveWebView?.onResume()
   }
 
-  /** Home / app switch while the floating player plays with the
-   *  "over other apps" option on: shrink into a picture-in-picture
-   *  window instead of leaving (the web side fills it with the video). */
+  /** Home / app switch while a video plays with the "over other apps"
+   *  option on: shrink into a picture-in-picture window instead of
+   *  leaving (the web side fills it with the video). */
   override fun onUserLeaveHint() {
     super.onUserLeaveHint()
     if (!PatoMobileBridge.pipWanted || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -138,6 +139,11 @@ class MainActivity : TauriActivity() {
   override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
     super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
     postJs("window.__patotubeOnPip && window.__patotubeOnPip($isInPictureInPictureMode);")
+    // Left PiP while the activity is only CREATED (stopped): the window
+    // was closed with its ✕, not expanded back. Stop the playback.
+    if (!isInPictureInPictureMode && lifecycle.currentState == Lifecycle.State.CREATED) {
+      postJs("window.__patotubeOnPipClosed && window.__patotubeOnPipClosed();")
+    }
   }
 
   override fun onStop() {
