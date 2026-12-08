@@ -193,8 +193,11 @@ pub async fn get_youtube_native_stream(video_id: String) -> Result<NativeStreamI
     // Background listening only needs the sound: an audio-only URL from
     // VISIONOS, the one client the CDN still serves without a PoToken.
     let s = crate::youtube_kernel::stream_url::resolve_audio(&video_id).await?;
+    // MediaPlayer reads through the local relay: asked directly, the
+    // CDN throttles its open-ended range to about real time.
+    let url = crate::local_relay::register(s.url, s.user_agent.clone()).await?;
     Ok(NativeStreamInfo {
-        url: s.url,
+        url,
         user_agent: s.user_agent,
     })
 }

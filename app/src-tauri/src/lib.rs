@@ -2,6 +2,7 @@ mod commands;
 mod files;
 mod media_info;
 mod stream_proxy;
+mod local_relay;
 #[cfg(not(target_os = "android"))]
 mod downloader;
 mod events;
