@@ -74,6 +74,9 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     liveWebView = webView
     webViewRef = WeakReference(webView)
+    // A player that remounts (bubble ↔ full player, back from the
+    // background) calls play() without a fresh tap: let it keep going.
+    webView.settings.mediaPlaybackRequiresUserGesture = false
     // Expose `window.PatoMobile.*` to the React app — see
     // PatoMobileBridge.kt for the full method surface.
     webView.addJavascriptInterface(PatoMobileBridge(this, webView), "PatoMobile")
