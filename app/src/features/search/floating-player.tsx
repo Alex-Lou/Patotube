@@ -1,10 +1,13 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Maximize2, X, GripVertical, Headphones, AlertTriangle } from 'lucide-react';
 import type { SearchResult } from '@/lib/tauri/bindings';
-import { hasBackgroundAudio } from '@/lib/android/bridge';
+import { hasBackgroundAudio, setPipWantedNative } from '@/lib/android/bridge';
+import { useSettings } from '@/lib/core/settings';
+import { cn } from '@/lib/utils';
 import { usePlayback } from './use-playback';
 import { usePlayerVideo } from './use-player-video';
+import { usePip } from './use-pip';
 
 const WIDTH = 200;
 const MARGIN = 12;
@@ -25,6 +28,16 @@ export function FloatingPlayer({ track, startAt }: FloatingPlayerProps) {
     startAt,
     'floating',
   );
+
+  // Option on + playing: leaving the app turns the bubble into an
+  // Android picture-in-picture window, where it fills the window.
+  const floatingOverApps = useSettings((s) => s.floatingOverApps);
+  const inPip = usePip((s) => s.inPip);
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    setPipWantedNative(floatingOverApps && playing);
+    return () => setPipWantedNative(false);
+  }, [floatingOverApps, playing]);
 
   // Anchored bottom-right on mount.
   const [pos, setPos] = useState(() => ({
@@ -75,12 +88,22 @@ export function FloatingPlayer({ track, startAt }: FloatingPlayerProps) {
   };
 
   return (
+    // Same tree in and out of PiP: remounting the <video> would restart
+    // the stream.
     <div
-      className="fixed z-[100] bg-black rounded-lg overflow-hidden shadow-2xl border border-border/60 flex flex-col"
-      style={{ left: pos.x, top: pos.y, width: WIDTH }}
+      className={cn(
+        'fixed bg-black overflow-hidden flex flex-col',
+        inPip
+          ? 'inset-0 z-[1000] justify-center'
+          : 'z-[100] rounded-lg shadow-2xl border border-border/60',
+      )}
+      style={inPip ? undefined : { left: pos.x, top: pos.y, width: WIDTH }}
     >
       <div
-        className="flex items-center gap-1 px-1 bg-black/90 text-white/90 select-none touch-none cursor-grab active:cursor-grabbing"
+        className={cn(
+          'flex items-center gap-1 px-1 bg-black/90 text-white/90 select-none touch-none cursor-grab active:cursor-grabbing',
+          inPip && 'hidden',
+        )}
         style={{ height: HANDLE_HEIGHT }}
         onPointerDown={onDragDown}
         onPointerMove={onDragMove}
@@ -124,7 +147,13 @@ export function FloatingPlayer({ track, startAt }: FloatingPlayerProps) {
       </div>
 
       {stream.kind === 'ready' ? (
-        <video key={videoKey} {...videoProps} className="block w-full bg-black" />
+        <video
+          key={videoKey}
+          {...videoProps}
+          onPlaying={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          className={cn('block w-full bg-black', inPip && 'h-full object-contain')}
+        />
       ) : (
         <div className="flex aspect-video items-center justify-center gap-2 px-2 text-center text-[11px] text-white/70">
           {stream.kind === 'error' ? (

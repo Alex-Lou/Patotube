@@ -122,7 +122,11 @@
     "osDefault": "OS default",
     "concurrent": "Parallel downloads",
     "theme": "Theme",
-    "about": "About"
+    "about": "About",
+    "floatingOverApps": "Floating window over other apps",
+    "floatingOverAppsHint": "Leaving the app while the bubble plays keeps the video in a small Android window. Experimental.",
+    "off": "Off",
+    "on": "On"
   },
   "toast": {
     "completed": "Downloaded: {{title}}",

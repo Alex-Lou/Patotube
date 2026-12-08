@@ -22,6 +22,9 @@ interface PatoMobileBridge {
   /** Lets Kotlin know if a <video>/<audio> element is currently
    *  playing — keeps the WebView alive while the app is in background. */
   setMediaPlaying(playing: boolean): void;
+  /** Whether leaving the app should turn it into a picture-in-picture
+   *  window (floating player playing, option on). */
+  setPipWanted?(wanted: boolean): void;
   /** "Listen in background" button: hand audio to a native Android
    *  MediaPlayer running in the foreground service. Survives screen
    *  lock, activity death, anything short of a force-stop. The UA
@@ -71,6 +74,9 @@ declare global {
      *  playback fails (network 403, codec refused, etc). Lets the UI
      *  surface a toast instead of dying silently. */
     __patotubeOnBgError?: (message: string) => void;
+    /** Called by MainActivity when the app enters / leaves
+     *  picture-in-picture. */
+    __patotubeOnPip?: (inPip: boolean) => void;
   }
 }
 
@@ -139,6 +145,16 @@ export function setMediaPlayingNative(playing: boolean): void {
     window.PatoMobile?.setMediaPlaying?.(playing);
   } catch {
     /* old APKs without this binding — silent fallback */
+  }
+}
+
+/** Tell Kotlin whether leaving the app should open picture-in-picture.
+ *  No-op on desktop and on APKs without the binding. */
+export function setPipWantedNative(wanted: boolean): void {
+  try {
+    window.PatoMobile?.setPipWanted?.(wanted);
+  } catch {
+    /* old APKs without this binding */
   }
 }
 

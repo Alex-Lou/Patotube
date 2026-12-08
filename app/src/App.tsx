@@ -21,6 +21,7 @@ import { detectPlatform, isActive } from '@/lib/core/platform';
 import { validateUrl } from '@/lib/core/url';
 import { getTauri } from '@/lib/tauri/bindings';
 import type { MediaInfo } from '@/lib/core/types';
+import { usePip } from '@/features/search/use-pip';
 
 // One duck bounce + fade-out tail.
 const SPLASH_DURATION_MS = 900;
@@ -151,6 +152,16 @@ export function App() {
       delete window.__patotubeOnBgError;
     };
   }, [t]);
+
+  // MainActivity reports picture-in-picture changes (floating player
+  // shown over other apps).
+  useEffect(() => {
+    if (!hasNativeBridge()) return;
+    window.__patotubeOnPip = (inPip: boolean) => usePip.setState({ inPip });
+    return () => {
+      delete window.__patotubeOnPip;
+    };
+  }, []);
 
   // Catch unhandled JS errors / promise rejections so a single buggy
   // listener can't blank the WebView. Surface as a toast in dev,

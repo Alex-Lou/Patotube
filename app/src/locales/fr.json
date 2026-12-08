@@ -122,7 +122,11 @@
     "osDefault": "Par défaut OS",
     "concurrent": "Téléchargements parallèles",
     "theme": "Thème",
-    "about": "À propos"
+    "about": "À propos",
+    "floatingOverApps": "Fenêtre flottante par-dessus les autres apps",
+    "floatingOverAppsHint": "En quittant l'app pendant que la bulle joue, la vidéo continue dans une petite fenêtre Android. Expérimental.",
+    "off": "Non",
+    "on": "Oui"
   },
   "toast": {
     "completed": "Téléchargé : {{title}}",

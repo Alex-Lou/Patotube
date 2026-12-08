@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { getTauri, isTauri, type SearchResult } from '@/lib/tauri/bindings';
 import { bindMediaPlaybackNative, hasBackgroundAudio, isAndroid } from '@/lib/android/bridge';
 import { handoffToBackground } from './player-handoff';
+import { usePip } from './use-pip';
 import { SWITCH_DELAY_MS, usePlayback, type VisibleMode } from './use-playback';
 
 export type StreamState =
@@ -214,7 +215,9 @@ export function usePlayerVideo(track: SearchResult, startAt: number, mode: Visib
       const v = videoRef.current;
       if (!v || v.paused) return;
       const mine = ++attempt;
-      const stillWanted = () => mine === attempt && document.visibilityState === 'hidden';
+      // In picture-in-picture the <video> keeps playing on screen.
+      const stillWanted = () =>
+        mine === attempt && document.visibilityState === 'hidden' && !usePip.getState().inPip;
       const handoff = () => handoffToBackground(track, readPosition, stillWanted);
       // One retry: a fast back-and-forth can make the first resolve fail.
       handoff()

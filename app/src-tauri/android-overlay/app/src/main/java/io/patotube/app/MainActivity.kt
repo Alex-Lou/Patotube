@@ -1,8 +1,13 @@
 package io.patotube.app
 
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.util.Rational
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import org.json.JSONObject
@@ -43,7 +48,30 @@ class MainActivity : TauriActivity() {
    */
   override fun onPause() {
     super.onPause()
-    if (PatoMobileBridge.isMediaPlaying) liveWebView?.onResume()
+    // A picture-in-picture window is paused but on screen: keep drawing.
+    if (PatoMobileBridge.isMediaPlaying || isInPictureInPictureMode) liveWebView?.onResume()
+  }
+
+  /** Home / app switch while the floating player plays with the
+   *  "over other apps" option on: shrink into a picture-in-picture
+   *  window instead of leaving (the web side fills it with the video). */
+  override fun onUserLeaveHint() {
+    super.onUserLeaveHint()
+    if (!PatoMobileBridge.pipWanted || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    try {
+      enterPictureInPictureMode(
+        PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build(),
+      )
+    } catch (t: Throwable) {
+      // PiP disabled for the app in system settings, OEM refusal…:
+      // fall back to the usual background hand-off.
+      Log.w("PatoMainActivity", "picture-in-picture refused", t)
+    }
+  }
+
+  override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+    super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+    postJs("window.__patotubeOnPip && window.__patotubeOnPip($isInPictureInPictureMode);")
   }
 
   override fun onStop() {

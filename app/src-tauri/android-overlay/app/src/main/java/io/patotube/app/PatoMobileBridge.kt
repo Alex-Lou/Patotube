@@ -58,6 +58,12 @@ class PatoMobileBridge(
         @Volatile
         var isMediaPlaying: Boolean = false
 
+        /** Set from JS via `setPipWanted`: the floating player plays
+         *  and the "over other apps" option is on. Read by
+         *  MainActivity.onUserLeaveHint to enter picture-in-picture. */
+        @Volatile
+        var pipWanted: Boolean = false
+
         /** Upper bound for readFileBase64 (in-app player on Android). */
         private const val MAX_INLINE_PLAYBACK_BYTES = 150L * 1024L * 1024L
     }
@@ -93,6 +99,11 @@ class PatoMobileBridge(
             // service decides internally whether it's safe to die.
             MediaPlaybackService.stopIfIdle(context)
         }
+    }
+
+    @JavascriptInterface
+    fun setPipWanted(wanted: Boolean) {
+        pipWanted = wanted
     }
 
     /** "Listen in background" mode: hand audio to a native Android
