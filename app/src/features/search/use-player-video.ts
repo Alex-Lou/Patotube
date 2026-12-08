@@ -91,6 +91,18 @@ export function followVideo(video: HTMLVideoElement, audio: HTMLAudioElement): (
   };
 }
 
+/** The <video> only reports a generic code: ask the stream proxy for
+ *  two bytes so the error shows its real answer (status + reason). */
+export async function probeProxy(src: string): Promise<string | null> {
+  try {
+    const res = await fetch(src, { headers: { Range: 'bytes=0-1' } });
+    if (res.ok) return `proxy ${res.status} ${res.headers.get('content-type') ?? '?'}`;
+    return `proxy ${res.status}: ${(await res.text()).slice(0, 200)}`;
+  } catch (err) {
+    return `proxy unreachable: ${errorMessage(err)}`;
+  }
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -273,7 +285,14 @@ export function usePlayerVideo(track: SearchResult, startAt: number, mode: Visib
     onError: (e: SyntheticEvent<HTMLVideoElement>) => {
       const err = e.currentTarget.error;
       const label = err ? (MEDIA_ERRORS[err.code] ?? `code ${err.code}`) : 'unknown';
-      setStream({ kind: 'error', message: err?.message ? `${label}: ${err.message}` : label });
+      const message = err?.message ? `${label}: ${err.message}` : label;
+      setStream({ kind: 'error', message });
+      const src = e.currentTarget.currentSrc;
+      if (src) {
+        void probeProxy(src).then((detail) => {
+          if (detail) setStream({ kind: 'error', message: `${message} — ${detail}` });
+        });
+      }
     },
   };
 
