@@ -199,25 +199,35 @@ export function usePlayerVideo(track: SearchResult, startAt: number, mode: Visib
   useEffect(() => {
     if (!hasBackgroundAudio()) return;
     let attempt = 0;
+    // Hand-off failure, shown once the user is back (a toast raised
+    // while the app is hidden would expire unseen).
+    let failure: string | null = null;
     const onVisibility = () => {
       if (document.visibilityState !== 'hidden') {
         attempt++;
+        if (failure) {
+          toast.error(t('search.backgroundAudioFailed'), { description: failure });
+          failure = null;
+        }
         return;
       }
       const v = videoRef.current;
       if (!v || v.paused) return;
       const mine = ++attempt;
       const stillWanted = () => mine === attempt && document.visibilityState === 'hidden';
-      handoffToBackground(track, readPosition, stillWanted)
+      const handoff = () => handoffToBackground(track, readPosition, stillWanted);
+      // One retry: a fast back-and-forth can make the first resolve fail.
+      handoff()
+        .catch(() => (stillWanted() ? handoff() : false))
         .then((started) => {
           if (!started) return;
           pauseVideo();
           usePlayback.getState().toBackground(mode);
         })
         .catch((err) => {
-          // The WebView keeps playing on its own (keep-alive); log only.
-          // eslint-disable-next-line no-console
-          console.warn('[patotube] automatic background hand-off failed:', err);
+          // The WebView keeps playing on its own (keep-alive), but
+          // without the native controls: tell the user why.
+          if (stillWanted()) failure = errorMessage(err);
         });
     };
     document.addEventListener('visibilitychange', onVisibility);

@@ -260,13 +260,16 @@ class MediaPlaybackService : Service() {
         Log.d(TAG, "BG_STOP_USER: tearing down")
         releaseBgPlayer()
         stopForegroundCompat()
-        stopSelf()
+        stopSelf(startId)
       }
       ACTION_STOP_IF_IDLE -> {
+        // stopSelf(startId): a BG_START queued right behind this
+        // request (fast back-and-forth) keeps the service and its
+        // notification alive instead of being torn down with it.
         if (bgPlayer == null) {
           Log.d(TAG, "STOP_IF_IDLE: idle, tearing down")
           stopForegroundCompat()
-          stopSelf()
+          stopSelf(startId)
         } else {
           Log.d(TAG, "STOP_IF_IDLE: bgPlayer alive, staying up")
         }
@@ -357,7 +360,7 @@ class MediaPlaybackService : Service() {
     }
     isPlaying = shouldPlay
     updatePlaybackState()
-    refreshNotification()
+    if (shouldPlay) repostForeground() else refreshNotification()
     schedulePositionRefresh()
   }
 
@@ -407,7 +410,7 @@ class MediaPlaybackService : Service() {
           mp.start()
           this@MediaPlaybackService.isPlaying = true
           updatePlaybackState()
-          refreshNotification()
+          repostForeground()
           schedulePositionRefresh()
           Log.d(TAG, "BG player started at ${positionMs}ms")
         } catch (t: Throwable) {
@@ -489,6 +492,18 @@ class MediaPlaybackService : Service() {
       startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
     } else {
       startForeground(NOTIF_ID, notification)
+    }
+  }
+
+  /** On playback start: startForeground re-posts the media
+   *  notification even if a racing stop removed it. Android 12+ may
+   *  refuse it from the background: fall back to a plain notify(). */
+  private fun repostForeground() {
+    try {
+      goForeground()
+    } catch (t: Throwable) {
+      Log.w(TAG, "re-promote refused, notifying instead", t)
+      refreshNotification()
     }
   }
 
