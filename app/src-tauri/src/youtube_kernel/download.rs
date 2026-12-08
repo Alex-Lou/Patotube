@@ -56,6 +56,17 @@ pub async fn download_stream(
 /// file is never corrupted and no bytes are duplicated.
 const MAX_RESUMES: u32 = 12;
 
+/// Bytes asked per request. googlevideo throttles adaptive (split
+/// picture / sound) streams to about real-time speed when one request
+/// covers more than ~10 MB; yt-dlp downloads them in 10 MiB chunks.
+const CHUNK_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Closed range for the next chunk: `bytes=START-END`, END inclusive.
+fn chunk_range(start: u64) -> (String, u64) {
+    let end = start + CHUNK_BYTES - 1;
+    (format!("bytes={start}-{end}"), end)
+}
+
 async fn try_download_once(
     app: &AppHandle,
     job_id: &str,
@@ -74,9 +85,8 @@ async fn try_download_once(
     let started = Instant::now();
 
     loop {
-        // Resume from exactly where we stopped. On the first pass this is
-        // `bytes=0-` (whole file); after a drop it's `bytes=<written>-`.
-        let range = format!("bytes={bytes_done}-");
+        // Next chunk, from exactly where we stopped (also after a drop).
+        let (range, chunk_end) = chunk_range(bytes_done);
         let response = http
             .get(url)
             .header("Range", &range)
@@ -89,6 +99,10 @@ async fn try_download_once(
             .map_err(|e| format!("CDN connection error: {e}"))?;
 
         let status = response.status();
+        // Unknown total and the file ended exactly on a chunk boundary.
+        if status.as_u16() == 416 && bytes_done > 0 && bytes_total.is_none() {
+            break;
+        }
         if !(status.is_success() || status.as_u16() == 206) {
             return Err(format!("CDN returned status {status}"));
         }
@@ -159,10 +173,14 @@ async fn try_download_once(
             continue;
         }
 
-        // Clean close. If the CDN throttle-closed early (we know the total
-        // and haven't reached it), resume; otherwise we're done.
+        // Clean close. A whole chunk received → ask for the next one.
+        // Short of it while the total is not reached → the CDN closed
+        // early: resume (counted). Otherwise we're done.
         match bytes_total {
-            Some(total) if bytes_done < total => {
+            Some(total) if bytes_done >= total => break,
+            // Full chunk: more may follow (also when the total is unknown).
+            _ if bytes_done == chunk_end + 1 => continue,
+            Some(total) => {
                 if resumes >= MAX_RESUMES {
                     return Err(format!(
                         "download ended early at {bytes_done}/{total} bytes after {resumes} resumes"
@@ -195,6 +213,10 @@ fn total_from_response(resp: &reqwest::Response) -> Option<u64> {
             return Some(total);
         }
     }
+    // On a 206 the length is the chunk's, not the file's.
+    if resp.status().as_u16() == 206 {
+        return None;
+    }
     resp.content_length()
 }
 
@@ -226,7 +248,16 @@ async fn open_first_writable(candidates: &[PathBuf]) -> Result<(File, PathBuf), 
 
 #[cfg(test)]
 mod tests {
-    use super::restarts_from_scratch;
+    use super::{chunk_range, restarts_from_scratch, CHUNK_BYTES};
+
+    #[test]
+    fn chunks_stay_under_the_throttle_threshold_and_are_contiguous() {
+        let (r0, e0) = chunk_range(0);
+        assert_eq!(r0, format!("bytes=0-{}", CHUNK_BYTES - 1));
+        let (r1, _) = chunk_range(e0 + 1);
+        assert_eq!(r1, format!("bytes={}-{}", CHUNK_BYTES, 2 * CHUNK_BYTES - 1));
+        assert!(CHUNK_BYTES <= 10 * 1024 * 1024);
+    }
 
     #[test]
     fn resume_ignored_by_cdn_restarts_the_file() {

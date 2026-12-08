@@ -50,6 +50,14 @@ const CACHE_TTL: Duration = Duration::from_secs(60 * 60 * 4);
 /// stays ~12× below the OOM threshold.
 const MAX_CHUNK_BYTES: u64 = 24 * 1024 * 1024;
 
+/// Cap for the split picture / sound streams. Their index is tiny (no
+/// big `moov`), and googlevideo throttles adaptive streams to about
+/// real-time speed when a request asks for more than ~10 MB (yt-dlp
+/// fetches them in 10 MiB chunks for that reason). Each response is
+/// buffered whole before the WebView gets a byte, so a small chunk is
+/// also what makes playback start fast.
+const ADAPTIVE_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+
 #[derive(Clone)]
 struct CacheEntry {
     stream: ResolvedStream,
@@ -109,7 +117,11 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
 
     // Clamp the upstream Range so each response stays ≤ MAX_CHUNK_BYTES
     // — see the const docs for the OOM rationale.
-    let clamped_range = clamp_range(range_header.as_deref());
+    let cap = match kind {
+        StreamKind::Combined => MAX_CHUNK_BYTES,
+        StreamKind::Video | StreamKind::Audio => ADAPTIVE_CHUNK_BYTES,
+    };
+    let clamped_range = clamp_range(range_header.as_deref(), cap);
 
     // Try up to twice: first with whatever's cached, then force a
     // fresh resolve if the upstream fails (transient drop, expired
@@ -199,11 +211,11 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
 }
 
 /// Parse `Range: bytes=START-END?` and rewrite the upper bound so the
-/// upstream returns at most MAX_CHUNK_BYTES. Always emits a closed
-/// range so googlevideo replies with `206 Partial Content` instead of
-/// streaming everything.
-fn clamp_range(incoming: Option<&str>) -> String {
-    let default_chunk = format!("bytes=0-{}", MAX_CHUNK_BYTES - 1);
+/// upstream returns at most `cap` bytes. Always emits a closed range so
+/// googlevideo replies with `206 Partial Content` instead of streaming
+/// everything.
+fn clamp_range(incoming: Option<&str>, cap: u64) -> String {
+    let default_chunk = format!("bytes=0-{}", cap - 1);
     let Some(raw) = incoming else { return default_chunk };
     let Some(spec) = raw.strip_prefix("bytes=") else { return default_chunk };
     // Only the first range is honoured (multi-range responses are
@@ -211,7 +223,7 @@ fn clamp_range(incoming: Option<&str>) -> String {
     let first = spec.split(',').next().unwrap_or("");
     let mut parts = first.splitn(2, '-');
     let start: u64 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-    let max_end = start.saturating_add(MAX_CHUNK_BYTES).saturating_sub(1);
+    let max_end = start.saturating_add(cap).saturating_sub(1);
     let requested_end: Option<u64> = parts
         .next()
         .and_then(|s| {
@@ -361,23 +373,30 @@ mod tests {
     #[test]
     fn clamp_range_defaults_to_first_chunk() {
         let expected = format!("bytes=0-{}", MAX_CHUNK_BYTES - 1);
-        assert_eq!(clamp_range(None), expected);
-        assert_eq!(clamp_range(Some("garbage")), expected);
+        assert_eq!(clamp_range(None, MAX_CHUNK_BYTES), expected);
+        assert_eq!(clamp_range(Some("garbage"), MAX_CHUNK_BYTES), expected);
     }
 
     #[test]
     fn clamp_range_caps_open_and_oversized_ranges() {
         let end = 100 + MAX_CHUNK_BYTES - 1;
-        assert_eq!(clamp_range(Some("bytes=100-")), format!("bytes=100-{end}"));
+        assert_eq!(clamp_range(Some("bytes=100-"), MAX_CHUNK_BYTES), format!("bytes=100-{end}"));
         assert_eq!(
-            clamp_range(Some(&format!("bytes=100-{}", end + 999))),
+            clamp_range(Some(&format!("bytes=100-{}", end + 999)), MAX_CHUNK_BYTES),
             format!("bytes=100-{end}")
         );
     }
 
     #[test]
+    fn adaptive_streams_get_small_chunks() {
+        let end = ADAPTIVE_CHUNK_BYTES - 1;
+        assert_eq!(clamp_range(Some("bytes=0-"), ADAPTIVE_CHUNK_BYTES), format!("bytes=0-{end}"));
+        assert!(ADAPTIVE_CHUNK_BYTES < 10 * 1024 * 1024, "stay under the throttle threshold");
+    }
+
+    #[test]
     fn clamp_range_keeps_small_ranges_and_first_of_multi() {
-        assert_eq!(clamp_range(Some("bytes=10-20")), "bytes=10-20");
-        assert_eq!(clamp_range(Some("bytes=10-20,30-40")), "bytes=10-20");
+        assert_eq!(clamp_range(Some("bytes=10-20"), MAX_CHUNK_BYTES), "bytes=10-20");
+        assert_eq!(clamp_range(Some("bytes=10-20,30-40"), MAX_CHUNK_BYTES), "bytes=10-20");
     }
 }
