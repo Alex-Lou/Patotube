@@ -1,4 +1,5 @@
 mod commands;
+mod diag;
 mod files;
 mod media_info;
 mod stream_proxy;

@@ -74,6 +74,9 @@ struct AdaptiveEntry {
 
 /// Split picture + sound, one entry per video: the <video> and the
 /// <audio> of one preview share a single player-API call.
+/// Diagnostics: numbers each proxied request in the logcat lines.
+static REQ_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 static ADAPTIVE_CACHE: Lazy<DashMap<String, AdaptiveEntry>> = Lazy::new(DashMap::new);
 
 /// Which stream of a video a patostream request wants.
@@ -122,6 +125,12 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         StreamKind::Video | StreamKind::Audio => ADAPTIVE_CHUNK_BYTES,
     };
     let clamped_range = clamp_range(range_header.as_deref(), cap);
+    let req_id = REQ_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let started = Instant::now();
+    crate::diag::log(&format!(
+        "#{req_id} {video_id} {kind:?} in={} out={clamped_range}",
+        range_header.as_deref().unwrap_or("-")
+    ));
 
     // Try up to twice: first with whatever's cached, then force a
     // fresh resolve if the upstream fails (transient drop, expired
@@ -147,6 +156,7 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
             Ok(u) => u,
             Err(e) => {
                 last_error = format!("resolve: {e}");
+                crate::diag::log(&format!("#{req_id} attempt {attempt} {last_error}"));
                 continue;
             }
         };
@@ -160,11 +170,19 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
             Ok(r) => r,
             Err(e) => {
                 last_error = format!("upstream: {e}");
+                crate::diag::log(&format!(
+                    "#{req_id} attempt {attempt} {last_error} +{}ms",
+                    started.elapsed().as_millis()
+                ));
                 continue;
             }
         };
 
         let status = resp.status();
+        crate::diag::log(&format!(
+            "#{req_id} attempt {attempt} status {status} +{}ms",
+            started.elapsed().as_millis()
+        ));
         // 403 / 410 / 5xx from googlevideo typically mean the URL
         // expired or the CDN node rotated. Re-resolve and retry.
         if status == StatusCode::FORBIDDEN
@@ -198,15 +216,25 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
             Ok(b) => b.to_vec(),
             Err(e) => {
                 last_error = format!("body: {e}");
+                crate::diag::log(&format!(
+                    "#{req_id} attempt {attempt} {last_error} +{}ms",
+                    started.elapsed().as_millis()
+                ));
                 continue;
             }
         };
+        crate::diag::log(&format!(
+            "#{req_id} done {} bytes +{}ms",
+            body.len(),
+            started.elapsed().as_millis()
+        ));
 
         return builder
             .body(body)
             .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "build response"));
     }
 
+    crate::diag::log(&format!("#{req_id} failed: {last_error}"));
     error(StatusCode::BAD_GATEWAY, &last_error)
 }
 
