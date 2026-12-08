@@ -33,6 +33,7 @@ vi.mock('@/lib/tauri/bindings', () => ({
 
 import { PlayerHost } from './player-host';
 import { SWITCH_DELAY_MS, usePlayback } from './use-playback';
+import { usePip } from './use-pip';
 
 const track: SearchResult = {
   videoId: 'dQw4w9WgXcQ',
@@ -145,6 +146,21 @@ describe('PlayerHost', () => {
     expect(video()?.getAttribute('src')).toBe('https://cdn.test/video.mp4');
   });
 
+  it('a closed player stops downloading (no stale players competing)', async () => {
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    render(<PlayerHost />);
+    act(() => usePlayback.getState().open(track));
+    const v = await playingAt(12);
+
+    act(() => usePlayback.getState().close());
+    await flush();
+
+    expect(v.paused).toBe(true);
+    expect(v.hasAttribute('src')).toBe(false);
+    expect(load).toHaveBeenCalled();
+    load.mockRestore();
+  });
+
   it('shows the resolve error instead of a dead <video>', async () => {
     api.getYoutubeStreamUrl.mockRejectedValueOnce(new Error('This video is private.'));
     render(<PlayerHost />);
@@ -191,36 +207,119 @@ describe('PlayerHost', () => {
     expect(usePlayback.getState().mode).toBe('dialog');
   });
 
-  it('moves from the dialog to the floating player at the same position, never both at once', async () => {
+  it('moves the same playing <video> from the dialog to the floating player', async () => {
     render(<PlayerHost />);
     act(() => usePlayback.getState().open(track));
-    await playingAt(20);
+    const v = await playingAt(20);
+    const pause = vi.spyOn(v, 'pause');
 
     fireEvent.click(screen.getByRole('button', { name: 'search.toPip' }));
-    expect(document.querySelectorAll('video')).toHaveLength(0);
 
-    await act(async () => {
-      vi.advanceTimersByTime(SWITCH_DELAY_MS);
-    });
-    await flush();
-
-    expect(usePlayback.getState()).toMatchObject({ mode: 'floating', startAt: 20 });
+    expect(usePlayback.getState().mode).toBe('floating');
     expect(screen.getByRole('button', { name: 'search.toFullPlayer' })).toBeTruthy();
     expect(document.querySelectorAll('video')).toHaveLength(1);
+    expect(video()).toBe(v);
+    expect(v.isConnected).toBe(true);
+    expect(pause).not.toHaveBeenCalled();
+    expect(v.paused).toBe(false);
+    expect(v.currentTime).toBe(20);
   });
 
-  it('expands the floating player back to the full dialog', async () => {
+  it('expands the floating player back to the full dialog without a reload', async () => {
     render(<PlayerHost />);
     act(() => usePlayback.getState().open(track, { mode: 'floating' }));
-    await playingAt(64);
+    const v = await playingAt(64);
 
     fireEvent.click(screen.getByRole('button', { name: 'search.toFullPlayer' }));
+    await flush();
+
+    expect(usePlayback.getState().mode).toBe('dialog');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(video()).toBe(v);
+    expect(v.paused).toBe(false);
+  });
+
+  it('fills the picture-in-picture window with the same <video> and keeps it playing', async () => {
+    const setPipState = vi.fn();
+    Object.assign(bridge, { setPipState });
+    render(<PlayerHost />);
+    act(() => usePlayback.getState().open(track, { mode: 'floating' }));
+    const v = await playingAt(8);
+    expect(setPipState).toHaveBeenLastCalledWith(true, true);
+
+    v.pause();
+    await act(async () => {
+      usePip.setState({ inPip: true });
+    });
+
+    expect(video()).toBe(v);
+    expect(v.parentElement?.className).toContain('inset-0');
+    expect(v.paused).toBe(false);
+
+    // PiP window's play/pause button.
+    act(() => window.__patotubePipToggle?.());
+    expect(v.paused).toBe(true);
+    await act(async () => {
+      usePip.setState({ inPip: false });
+    });
+    expect(video()).toBe(v);
+    delete (bridge as Partial<typeof bridge> & { setPipState?: unknown }).setPipState;
+  });
+
+  it('keeps a playing <video> when the app comes back (no reload)', async () => {
+    render(<PlayerHost />);
+    act(() => usePlayback.getState().open(track));
+    const v = await playingAt(12);
+
+    act(() => setVisibility('visible'));
+    await flush();
+
+    expect(video()).toBe(v);
+    expect(v.paused).toBe(false);
+  });
+
+  it('shows a mini bar during explicit background audio, back to the video and stop', async () => {
+    const bg = {
+      isBackgroundPlaying: vi.fn(() => true),
+      toggleBackgroundAudio: vi.fn(),
+      endBackgroundAudio: vi.fn(),
+    };
+    Object.assign(bridge, bg);
+    render(<PlayerHost />);
+    act(() => usePlayback.getState().open(track));
+    await playingAt(5);
+    fireEvent.click(screen.getByRole('button', { name: 'search.toBackgroundAudio' }));
+    await flush();
+    expect(usePlayback.getState().mode).toBe('background');
+    expect(video()).toBeNull();
+
+    bridge.getBackgroundPositionMs.mockReturnValue(30_000);
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByText(track.title)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'search.pause' }));
+    expect(bg.toggleBackgroundAudio).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole('button', { name: 'search.backToVideo' }));
+    expect(bridge.stopBackgroundAudio).toHaveBeenCalled();
     await act(async () => {
       vi.advanceTimersByTime(SWITCH_DELAY_MS);
     });
+    expect(usePlayback.getState()).toMatchObject({ mode: 'dialog', startAt: 30 });
 
-    expect(usePlayback.getState()).toMatchObject({ mode: 'dialog', startAt: 64 });
-    expect(screen.getByRole('dialog')).toBeTruthy();
+    // Stop from the bar ends the session.
+    act(() => usePlayback.getState().toBackground(null));
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'search.stopPlayback' }));
+    expect(bg.endBackgroundAudio).toHaveBeenCalledOnce();
+    expect(usePlayback.getState().mode).toBe('idle');
+
+    bridge.getBackgroundPositionMs.mockReturnValue(-1);
+    for (const k of Object.keys(bg)) delete (bridge as Record<string, unknown>)[k];
   });
 
   it('closing the floating player ends playback', async () => {

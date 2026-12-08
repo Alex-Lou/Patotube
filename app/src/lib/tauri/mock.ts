@@ -86,6 +86,11 @@ export function mockTauri(): TauriApi {
         userAgent: 'Mozilla/5.0',
       };
     },
+    async getYoutubeRelayStreams(videoId: string) {
+      void videoId;
+      const url = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
+      return { videoUrl: url, audioUrl: url };
+    },
     async searchYoutube(query: string, limit: number) {
       await sleep(350);
       const q = query.trim();

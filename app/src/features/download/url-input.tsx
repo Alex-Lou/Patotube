@@ -238,7 +238,7 @@ export function UrlInput({ onResolved }: UrlInputProps) {
   const submitLabel = isSearchMode ? t('url.search') : t('url.fetch');
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-2">
+    <form onSubmit={handleSubmit} className="flex min-h-0 flex-col space-y-2">
       <div className="flex items-center gap-2">
         <div className="relative flex-1">
           <Input

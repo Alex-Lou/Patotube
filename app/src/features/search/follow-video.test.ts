@@ -57,9 +57,21 @@ describe('followVideo', () => {
     video.dispatchEvent(new Event('timeupdate'));
     expect(audio.currentTime).toBe(100.1);
 
-    audio.currentTime = 101; // past the threshold: snapped back
+    expect(audio.playbackRate).toBe(1);
+
+    audio.currentTime = 100.5; // medium drift: slowed down, no seek
+    video.dispatchEvent(new Event('timeupdate'));
+    expect(audio.currentTime).toBe(100.5);
+    expect(audio.playbackRate).toBeCloseTo(0.95);
+
+    audio.currentTime = 99.6; // behind: sped up
+    video.dispatchEvent(new Event('timeupdate'));
+    expect(audio.playbackRate).toBeCloseTo(1.05);
+
+    audio.currentTime = 101.5; // past the threshold: snapped back
     video.dispatchEvent(new Event('timeupdate'));
     expect(audio.currentTime).toBe(100);
+    expect(audio.playbackRate).toBe(1);
   });
 
   it('mirrors volume and speed, and stops following on teardown', () => {

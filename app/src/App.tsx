@@ -21,6 +21,7 @@ import { detectPlatform, isActive } from '@/lib/core/platform';
 import { validateUrl } from '@/lib/core/url';
 import { getTauri } from '@/lib/tauri/bindings';
 import type { MediaInfo } from '@/lib/core/types';
+import { usePip } from '@/features/search/use-pip';
 
 // One duck bounce + fade-out tail.
 const SPLASH_DURATION_MS = 900;
@@ -152,6 +153,16 @@ export function App() {
     };
   }, [t]);
 
+  // MainActivity reports picture-in-picture changes (floating player
+  // shown over other apps).
+  useEffect(() => {
+    if (!hasNativeBridge()) return;
+    window.__patotubeOnPip = (inPip: boolean) => usePip.setState({ inPip });
+    return () => {
+      delete window.__patotubeOnPip;
+    };
+  }, []);
+
   // Catch unhandled JS errors / promise rejections so a single buggy
   // listener can't blank the WebView. Surface as a toast in dev,
   // log to console (adb logcat -s chromium) so we have a trace when
@@ -265,7 +276,7 @@ export function App() {
         <Header />
 
         <main className="mx-auto flex w-full max-w-3xl lg:max-w-5xl xl:max-w-6xl flex-1 flex-col gap-6 px-4 sm:px-6 lg:px-10 py-6 overflow-hidden">
-          <section className="mx-auto w-full max-w-2xl animate-fade-in">
+          <section className="mx-auto flex min-h-0 w-full max-w-2xl flex-col animate-fade-in">
             <UrlInput onResolved={setPendingPreview} />
           </section>
 

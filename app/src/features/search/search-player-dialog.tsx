@@ -16,7 +16,8 @@ import { Button } from '@/components/ui/button';
 import { getTauri, isTauri, type SearchResult } from '@/lib/tauri/bindings';
 import { hasBackgroundAudio, isAndroid } from '@/lib/android/bridge';
 import { usePlayback } from './use-playback';
-import { usePlayerVideo } from './use-player-video';
+import { PlayerSurface } from './player-surface';
+import type { PlayerVideo } from './use-player-video';
 
 /** Open a URL in the OS default handler (YouTube app on Android if
  *  installed, system browser otherwise). `<a target="_blank">` inside
@@ -36,21 +37,17 @@ async function openExternal(url: string): Promise<void> {
 
 interface SearchPlayerDialogProps {
   track: SearchResult;
-  /** Seek to this position (seconds) once the video has metadata. */
-  startAt: number;
+  /** The track's shared <video> (PlayerHost). */
+  player: PlayerVideo;
 }
 
 /** Full player. Mounted by PlayerHost while the playback mode is
  *  `dialog`; closing it ends playback. */
-export function SearchPlayerDialog({ track, startAt }: SearchPlayerDialogProps) {
+export function SearchPlayerDialog({ track, player }: SearchPlayerDialogProps) {
   const { t } = useTranslation();
   const onDownload = usePlayback((s) => s.onDownload);
   const close = usePlayback((s) => s.close);
-  const { stream, videoProps, videoKey, goBackground, switchTo } = usePlayerVideo(
-    track,
-    startAt,
-    'dialog',
-  );
+  const { stream, video, goBackground, switchTo } = player;
 
   return (
     <Dialog open onOpenChange={(o) => !o && close()}>
@@ -90,12 +87,7 @@ export function SearchPlayerDialog({ track, startAt }: SearchPlayerDialogProps) 
             </div>
           )}
           {stream.kind === 'ready' && (
-            <video
-              key={videoKey}
-              {...videoProps}
-              controlsList="nodownload noplaybackrate"
-              className="size-full"
-            />
+            <PlayerSurface video={video} className="size-full" videoClassName="size-full" />
           )}
         </div>
 

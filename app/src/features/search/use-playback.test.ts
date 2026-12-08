@@ -81,4 +81,19 @@ describe('usePlayback', () => {
     vi.advanceTimersByTime(SWITCH_DELAY_MS);
     expect(state().mode).toBe('idle');
   });
+
+  it('shows the other visible player at once, same track and position', () => {
+    state().open(track, { startAt: 12 });
+    state().show('floating');
+    expect(state()).toMatchObject({ mode: 'floating', startAt: 12, track });
+  });
+
+  it('show() does nothing outside a visible player', () => {
+    state().show('dialog');
+    expect(state().mode).toBe('idle');
+    state().open(track);
+    state().toBackground(null);
+    state().show('dialog');
+    expect(state().mode).toBe('background');
+  });
 });

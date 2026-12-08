@@ -1,6 +1,6 @@
 [package]
 name = "patotube"
-version = "0.6.26"
+version = "0.6.27"
 description = "Modern lightweight media downloader"
 authors = ["Patotube contributors"]
 edition = "2021"

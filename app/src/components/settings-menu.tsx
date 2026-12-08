@@ -12,6 +12,7 @@ import {
   RotateCcw,
   RefreshCw,
   Loader2,
+  PictureInPicture2,
 } from 'lucide-react';
 import { useUpdater } from '@/features/updater/use-updater';
 import { getTauri } from '@/lib/tauri/bindings';
@@ -36,7 +37,14 @@ const APP_VERSION = pkg.version;
 export function SettingsMenu(_props: { onAfterAction?: () => void }) {
   const { t } = useTranslation();
   const { theme, setTheme, resolvedTheme } = useTheme();
-  const { defaultFormat, setDefaultFormat, downloadFolder, setDownloadFolder } = useSettings();
+  const {
+    defaultFormat,
+    setDefaultFormat,
+    downloadFolder,
+    setDownloadFolder,
+    floatingOverApps,
+    setFloatingOverApps,
+  } = useSettings();
   const { checking, available, check } = useUpdater();
   const onAndroid = isAndroid();
 
@@ -163,6 +171,23 @@ export function SettingsMenu(_props: { onAfterAction?: () => void }) {
               )}
             </div>
           </div>
+        </Section>
+      )}
+
+      {onAndroid && (
+        <Section
+          icon={<PictureInPicture2 className="size-4" />}
+          label={t('settings.floatingOverApps')}
+        >
+          <div className="grid grid-cols-2 gap-1.5">
+            <PillButton active={!floatingOverApps} onClick={() => setFloatingOverApps(false)}>
+              {t('settings.off')}
+            </PillButton>
+            <PillButton active={floatingOverApps} onClick={() => setFloatingOverApps(true)}>
+              {t('settings.on')}
+            </PillButton>
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">{t('settings.floatingOverAppsHint')}</p>
         </Section>
       )}
 

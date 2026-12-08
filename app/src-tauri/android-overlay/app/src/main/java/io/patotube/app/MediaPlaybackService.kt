@@ -116,6 +116,20 @@ class MediaPlaybackService : Service() {
 
     fun stopBackgroundAudio(context: Context) = sendIntent(context, ACTION_BG_STOP, null)
 
+    /** True while a background session is alive and playing. */
+    fun isBackgroundPlaying(): Boolean = instance?.let { it.bgPlayer != null && it.isPlaying } == true
+
+    /** In-app mini bar: same as the notification's play/pause and Stop.
+     *  Only sent to a live session (a cold start would need
+     *  startForeground within seconds and has nothing to play). */
+    fun toggleBackgroundAudio(context: Context) {
+      if (instance?.bgPlayer != null) sendIntent(context, ACTION_BG_TOGGLE, null)
+    }
+
+    fun endBackgroundAudio(context: Context) {
+      if (instance != null) sendIntent(context, ACTION_BG_STOP_USER, null)
+    }
+
     private fun sendIntent(context: Context, action: String?, args: Bundleish?) {
       val intent = Intent(context, MediaPlaybackService::class.java)
       action?.let { intent.action = it }
@@ -260,13 +274,16 @@ class MediaPlaybackService : Service() {
         Log.d(TAG, "BG_STOP_USER: tearing down")
         releaseBgPlayer()
         stopForegroundCompat()
-        stopSelf()
+        stopSelf(startId)
       }
       ACTION_STOP_IF_IDLE -> {
+        // stopSelf(startId): a BG_START queued right behind this
+        // request (fast back-and-forth) keeps the service and its
+        // notification alive instead of being torn down with it.
         if (bgPlayer == null) {
           Log.d(TAG, "STOP_IF_IDLE: idle, tearing down")
           stopForegroundCompat()
-          stopSelf()
+          stopSelf(startId)
         } else {
           Log.d(TAG, "STOP_IF_IDLE: bgPlayer alive, staying up")
         }
@@ -357,7 +374,7 @@ class MediaPlaybackService : Service() {
     }
     isPlaying = shouldPlay
     updatePlaybackState()
-    refreshNotification()
+    if (shouldPlay) repostForeground() else refreshNotification()
     schedulePositionRefresh()
   }
 
@@ -407,7 +424,7 @@ class MediaPlaybackService : Service() {
           mp.start()
           this@MediaPlaybackService.isPlaying = true
           updatePlaybackState()
-          refreshNotification()
+          repostForeground()
           schedulePositionRefresh()
           Log.d(TAG, "BG player started at ${positionMs}ms")
         } catch (t: Throwable) {
@@ -489,6 +506,18 @@ class MediaPlaybackService : Service() {
       startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
     } else {
       startForeground(NOTIF_ID, notification)
+    }
+  }
+
+  /** On playback start: startForeground re-posts the media
+   *  notification even if a racing stop removed it. Android 12+ may
+   *  refuse it from the background: fall back to a plain notify(). */
+  private fun repostForeground() {
+    try {
+      goForeground()
+    } catch (t: Throwable) {
+      Log.w(TAG, "re-promote refused, notifying instead", t)
+      refreshNotification()
     }
   }
 

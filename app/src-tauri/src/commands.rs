@@ -179,6 +179,21 @@ pub async fn get_youtube_stream_url(video_id: String) -> Result<String, String> 
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RelayStreams {
+    pub video_url: String,
+    pub audio_url: String,
+}
+
+/// Android preview: picture + sound through the local HTTP relay (see
+/// `stream_proxy::relay_adaptive` for why not patostream://).
+#[tauri::command]
+pub async fn get_youtube_relay_streams(video_id: String) -> Result<RelayStreams, String> {
+    let (video_url, audio_url) = crate::stream_proxy::relay_adaptive(&video_id).await?;
+    Ok(RelayStreams { video_url, audio_url })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NativeStreamInfo {
     pub url: String,
     /// Mandatory: googlevideo signs URLs against the client UA. The

@@ -19,9 +19,10 @@ use tokio::sync::OnceCell;
 
 use crate::stream_proxy::{ADAPTIVE_CHUNK_BYTES, HTTP_CLIENT};
 
-/// Streams kept registered: the current one plus a few recent ones
-/// (MediaPlayer may still be reading the previous track).
-const MAX_STREAMS: usize = 4;
+/// Streams kept registered: the current ones plus a few recent ones
+/// (MediaPlayer may still be reading the previous track). Each preview
+/// registers two (picture + sound), background audio one more.
+const MAX_STREAMS: usize = 8;
 /// Longest request head accepted (MediaPlayer sends a few hundred bytes).
 const MAX_HEAD_BYTES: usize = 8 * 1024;
 
@@ -209,7 +210,9 @@ fn parse_request(head: &str) -> Result<RelayRequest, Option<&'static str>> {
         Some("HEAD") => true,
         _ => return Err(Some("405 Method Not Allowed")),
     };
-    let token = first.next().unwrap_or("").trim_start_matches('/').to_string();
+    // The WebView adds `?p=N` to keep each <video> on its own URL.
+    let path = first.next().unwrap_or("");
+    let token = path.split('?').next().unwrap_or("").trim_start_matches('/').to_string();
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Some("404 Not Found"));
     }
@@ -272,6 +275,8 @@ mod tests {
         );
         let req = parse_request("HEAD /ff HTTP/1.1\r\n\r\n").unwrap();
         assert!(req.head_only && !req.has_range && req.start == 0);
+        let req = parse_request("GET /0a1b2c?p=7 HTTP/1.1\r\nRange: bytes=0-\r\n\r\n").unwrap();
+        assert_eq!(req.token, "0a1b2c");
     }
 
     #[test]

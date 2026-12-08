@@ -1,4 +1,5 @@
 mod commands;
+mod diag;
 mod files;
 mod media_info;
 mod stream_proxy;
@@ -84,6 +85,7 @@ pub fn run() {
             commands::search_youtube,
             commands::get_youtube_stream_url,
             commands::get_youtube_native_stream,
+            commands::get_youtube_relay_streams,
             files::list_downloads,
             files::delete_download,
         ])

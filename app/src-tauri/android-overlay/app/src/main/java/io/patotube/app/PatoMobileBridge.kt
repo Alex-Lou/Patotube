@@ -58,6 +58,17 @@ class PatoMobileBridge(
         @Volatile
         var isMediaPlaying: Boolean = false
 
+        /** Set from JS via `setPipWanted`: the floating player plays
+         *  and the "over other apps" option is on. Read by
+         *  MainActivity.onUserLeaveHint to enter picture-in-picture. */
+        @Volatile
+        var pipWanted: Boolean = false
+
+        /** Whether the floating player plays: picks the PiP window's
+         *  play/pause button. */
+        @Volatile
+        var pipPlaying: Boolean = false
+
         /** Upper bound for readFileBase64 (in-app player on Android). */
         private const val MAX_INLINE_PLAYBACK_BYTES = 150L * 1024L * 1024L
     }
@@ -95,6 +106,15 @@ class PatoMobileBridge(
         }
     }
 
+    /** `wanted`: leaving the app should open picture-in-picture.
+     *  `playing`: which button (pause or play) the PiP window shows. */
+    @JavascriptInterface
+    fun setPipState(wanted: Boolean, playing: Boolean) {
+        pipWanted = wanted
+        pipPlaying = playing
+        MainActivity.refreshPipParams()
+    }
+
     /** "Listen in background" mode: hand audio to a native Android
      *  MediaPlayer running in the foreground service so playback
      *  survives the screen lock, the activity being killed, the
@@ -125,6 +145,22 @@ class PatoMobileBridge(
      *  into a visible player at the right spot. */
     @JavascriptInterface
     fun getBackgroundPositionMs(): Int = MediaPlaybackService.currentPositionMs() ?: -1
+
+    /** In-app mini bar while the native player plays. */
+    @JavascriptInterface
+    fun isBackgroundPlaying(): Boolean = MediaPlaybackService.isBackgroundPlaying()
+
+    @JavascriptInterface
+    fun toggleBackgroundAudio() = MediaPlaybackService.toggleBackgroundAudio(context)
+
+    @JavascriptInterface
+    fun endBackgroundAudio() = MediaPlaybackService.endBackgroundAudio(context)
+
+    /** Diagnostics from the web player: a release WebView logs nothing. */
+    @JavascriptInterface
+    fun log(message: String) {
+        Log.d("PatoWeb", message.take(500))
+    }
 
     private var wakeLock: PowerManager.WakeLock? = null
 

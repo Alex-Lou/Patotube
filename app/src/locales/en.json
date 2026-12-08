@@ -41,7 +41,11 @@
     "backgroundAudioFailed": "Background playback failed",
     "resuming": "Resuming playback…",
     "slowLoading": "Loading is taking a while…",
-    "switchingPlayer": "Switching player…"
+    "backgroundPlaying": "Playing in background",
+    "backToVideo": "Back to video",
+    "play": "Play",
+    "pause": "Pause",
+    "stopPlayback": "Stop"
   },
   "errors": {
     "empty": "Please enter a URL",
@@ -122,7 +126,11 @@
     "osDefault": "OS default",
     "concurrent": "Parallel downloads",
     "theme": "Theme",
-    "about": "About"
+    "about": "About",
+    "floatingOverApps": "Floating window over other apps",
+    "floatingOverAppsHint": "Leaving the app while the bubble plays keeps the video in an Android window, with play/pause. Android sets its size: pinch it to enlarge.",
+    "off": "Off",
+    "on": "On"
   },
   "toast": {
     "completed": "Downloaded: {{title}}",
