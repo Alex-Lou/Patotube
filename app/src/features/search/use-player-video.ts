@@ -1,16 +1,17 @@
-// Everything the dialog and the floating player share about their
-// <video>: stream resolution, resume position, remount after a screen
-// lock, native keep-alive, mode switches and the hand-off to the
-// native background player. The components only own their markup.
+// The one <video> of the playing track, shared by the dialog, the
+// floating player and the picture-in-picture window: stream
+// resolution, resume position, remount after a screen lock, native
+// keep-alive, view switches and the hand-off to the native background
+// player. The components only own their markup.
 
-import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { getTauri, isTauri, type SearchResult } from '@/lib/tauri/bindings';
 import { bindMediaPlaybackNative, hasBackgroundAudio, isAndroid } from '@/lib/android/bridge';
 import { handoffToBackground } from './player-handoff';
 import { usePip } from './use-pip';
-import { SWITCH_DELAY_MS, usePlayback, type VisibleMode } from './use-playback';
+import { usePlayback, type VisibleMode } from './use-playback';
 
 export type StreamState =
   | { kind: 'loading' }
@@ -108,14 +109,28 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export function usePlayerVideo(track: SearchResult, startAt: number, mode: VisibleMode) {
+/** The visible mode the track is shown in right now (hand-off target). */
+function currentVisibleMode(): VisibleMode {
+  return usePlayback.getState().mode === 'floating' ? 'floating' : 'dialog';
+}
+
+/**
+ * Everything about one track's playback, shared by every view of it.
+ * The <video> is created here, once per track (and per screen-lock
+ * epoch), outside React's tree: the dialog, the bubble and the
+ * picture-in-picture window only lend it a place on screen
+ * (PlayerSurface), so switching views neither reloads nor pauses it.
+ */
+export function usePlayerVideo(track: SearchResult, startAt: number) {
   const { t } = useTranslation();
   const [stream, setStream] = useState<StreamState>({ kind: 'loading' });
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   // Last position reported by `timeupdate`. Survives the window right
   // after a remount where `currentTime` still reads 0.
   const lastTimeRef = useRef(startAt);
-  // Pending seek/play applied once the (re)mounted <video> has metadata.
+  // Pending seek/play applied once the (re)created <video> has metadata.
   const resumeRef = useRef<{ time: number; playing: boolean } | null>(
     startAt > MIN_RESUME_SEC ? { time: startAt, playing: true } : null,
   );
@@ -138,7 +153,7 @@ export function usePlayerVideo(track: SearchResult, startAt: number, mode: Visib
   };
 
   // Resolve first so the Rust proxy cache is warm and a clean error
-  // (age-gated, unavailable…) shows before the <video> mounts.
+  // (age-gated, unavailable…) shows before the <video> exists.
   useEffect(() => {
     let cancelled = false;
     setStream({ kind: 'loading' });
@@ -163,30 +178,103 @@ export function usePlayerVideo(track: SearchResult, startAt: number, mode: Visib
     return () => clearTimeout(id);
   }, [stream.kind, t]);
 
+  // The <video> itself: one per stream and epoch.
+  const src = stream.kind === 'ready' ? stream.src : undefined;
+  useEffect(() => {
+    if (!src) return;
+    const v = document.createElement('video');
+    v.controls = true;
+    v.playsInline = true;
+    v.preload = 'metadata';
+    v.poster = track.thumbnailUrl;
+    v.setAttribute('controlsList', 'nodownload noplaybackrate');
+    // With a pending resume, play() is issued after the seek instead,
+    // otherwise playback races the seek and restarts at 0.
+    v.autoplay = resumeRef.current === null;
+
+    const applyResume = (final: boolean) => {
+      const r = resumeRef.current;
+      if (!r) return;
+      try {
+        if (r.time > MIN_RESUME_SEC && Math.abs(v.currentTime - r.time) > 0.5) {
+          v.currentTime = r.time;
+        }
+        if (r.playing) void v.play().catch(() => { /* autoplay refused: controls stay usable */ });
+      } catch {
+        /* seek can race a half-attached element */
+      } finally {
+        // Some patostream:// responses only become seekable after they
+        // buffer past the metadata box, so `canplay` retries the seek.
+        if (final) resumeRef.current = null;
+      }
+    };
+    const onError = () => {
+      const err = v.error;
+      const label = err ? (MEDIA_ERRORS[err.code] ?? `code ${err.code}`) : 'unknown';
+      const message = err?.message ? `${label}: ${err.message}` : label;
+      setStream({ kind: 'error', message });
+      if (v.currentSrc) {
+        void probeProxy(v.currentSrc).then((detail) => {
+          if (detail) setStream({ kind: 'error', message: `${message} — ${detail}` });
+        });
+      }
+    };
+    const handlers: Array<[keyof HTMLMediaElementEventMap, () => void]> = [
+      ['loadedmetadata', () => applyResume(false)],
+      ['canplay', () => applyResume(true)],
+      ['timeupdate', () => {
+        lastTimeRef.current = v.currentTime;
+      }],
+      ['play', () => setPlaying(true)],
+      ['playing', () => setPlaying(true)],
+      ['pause', () => setPlaying(false)],
+      ['ended', () => setPlaying(false)],
+      ['error', onError],
+    ];
+    for (const [name, fn] of handlers) v.addEventListener(name, fn);
+    v.setAttribute('src', src);
+    videoRef.current = v;
+    setVideo(v);
+    return () => {
+      for (const [name, fn] of handlers) v.removeEventListener(name, fn);
+      try {
+        v.pause();
+      } catch {
+        /* already detached */
+      }
+      v.remove();
+      if (videoRef.current === v) videoRef.current = null;
+      setVideo(null);
+      setPlaying(false);
+    };
+    // The poster is fixed for the life of this player (PlayerHost keys it by track).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [src, epoch]);
+
   // Keeps the WebView alive while playing (foreground service + wake lock).
-  useEffect(() => bindMediaPlaybackNative(videoRef.current), [stream.kind, epoch]);
+  useEffect(() => bindMediaPlaybackNative(video), [video]);
 
   // Split streams: a hidden <audio> plays the sound, slaved to the
   // <video>. Recreated with the <video> (new epoch → fresh element).
   const audioSrc = stream.kind === 'ready' ? stream.audioSrc : undefined;
   useEffect(() => {
-    const video = videoRef.current;
     if (!audioSrc || !video) return;
     const audio = new Audio();
     audio.preload = 'auto';
     audio.src = audioSrc;
     return followVideo(video, audio);
-  }, [audioSrc, epoch]);
+  }, [audioSrc, video]);
 
-  // Android: fresh <video> when the app comes back (screen-lock cure).
+  // Android: fresh <video> when the app comes back (screen-lock cure)
+  // — only for a stopped one: a playing <video> (kept alive, or shown
+  // in picture-in-picture) is not stuck, and a remount would cut it.
   useEffect(() => {
     if (!isAndroid()) return;
     const onVisible = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible' || usePip.getState().inPip) return;
       const v = videoRef.current;
-      if (v && v.readyState > 0) {
-        resumeRef.current = { time: v.currentTime, playing: !v.paused };
-      }
+      if (!v || !v.paused) return;
+      if (v.readyState > 0) resumeRef.current = { time: v.currentTime, playing: false };
       setEpoch((e) => e + 1);
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -225,7 +313,7 @@ export function usePlayerVideo(track: SearchResult, startAt: number, mode: Visib
         .then((started) => {
           if (!started) return;
           pauseVideo();
-          usePlayback.getState().toBackground(mode);
+          usePlayback.getState().toBackground(currentVisibleMode());
         })
         .catch((err) => {
           // The WebView keeps playing on its own (keep-alive), but
@@ -238,7 +326,7 @@ export function usePlayerVideo(track: SearchResult, startAt: number, mode: Visib
       attempt++;
       document.removeEventListener('visibilitychange', onVisibility);
     };
-    // track / mode are fixed for the life of this player (PlayerHost keys it).
+    // track is fixed for the life of this player (PlayerHost keys it).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -254,67 +342,17 @@ export function usePlayerVideo(track: SearchResult, startAt: number, mode: Visib
     }
   };
 
-  /** Move the track to the other visible player at the same position. */
-  const switchTo = (target: VisibleMode) => {
-    const at = readPosition();
-    const tid = toast.loading(t('search.switchingPlayer'), { duration: 2000 });
-    pauseVideo();
-    usePlayback.getState().switchTo(target, at);
-    setTimeout(() => toast.dismiss(tid), SWITCH_DELAY_MS + 250);
-  };
+  /** Show the track in the other visible player: same <video>, no cut. */
+  const switchTo = (target: VisibleMode) => usePlayback.getState().show(target);
 
-  const applyResume = (v: HTMLVideoElement, final: boolean) => {
-    const r = resumeRef.current;
-    if (!r) return;
-    try {
-      if (r.time > MIN_RESUME_SEC && Math.abs(v.currentTime - r.time) > 0.5) {
-        v.currentTime = r.time;
-      }
-      if (r.playing) void v.play().catch(() => { /* autoplay refused: controls stay usable */ });
-    } catch {
-      /* seek can race a half-attached element */
-    } finally {
-      // Some patostream:// responses only become seekable after they
-      // buffer past the metadata box, so `canplay` retries the seek.
-      if (final) resumeRef.current = null;
-    }
-  };
+  const togglePlay = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) void v.play().catch(() => { /* refused: controls stay usable */ });
+    else v.pause();
+  }, []);
 
-  const videoProps = {
-    ref: videoRef,
-    src: stream.kind === 'ready' ? stream.src : undefined,
-    controls: true,
-    playsInline: true,
-    preload: 'metadata' as const,
-    poster: track.thumbnailUrl,
-    // With a pending resume, play() is issued after the seek instead,
-    // otherwise playback races the seek and restarts at 0.
-    autoPlay: resumeRef.current === null,
-    onLoadedMetadata: (e: SyntheticEvent<HTMLVideoElement>) => applyResume(e.currentTarget, false),
-    onCanPlay: (e: SyntheticEvent<HTMLVideoElement>) => applyResume(e.currentTarget, true),
-    onTimeUpdate: (e: SyntheticEvent<HTMLVideoElement>) => {
-      lastTimeRef.current = e.currentTarget.currentTime;
-    },
-    onError: (e: SyntheticEvent<HTMLVideoElement>) => {
-      const err = e.currentTarget.error;
-      const label = err ? (MEDIA_ERRORS[err.code] ?? `code ${err.code}`) : 'unknown';
-      const message = err?.message ? `${label}: ${err.message}` : label;
-      setStream({ kind: 'error', message });
-      const src = e.currentTarget.currentSrc;
-      if (src) {
-        void probeProxy(src).then((detail) => {
-          if (detail) setStream({ kind: 'error', message: `${message} — ${detail}` });
-        });
-      }
-    },
-  };
-
-  return {
-    stream,
-    videoProps,
-    /** Key for the <video>: a new epoch forces a fresh element. */
-    videoKey: stream.kind === 'ready' ? `${stream.src}#${epoch}` : 'none',
-    goBackground,
-    switchTo,
-  };
+  return { stream, video, playing, goBackground, switchTo, togglePlay };
 }
+
+export type PlayerVideo = ReturnType<typeof usePlayerVideo>;

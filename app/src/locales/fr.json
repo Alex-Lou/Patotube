@@ -41,7 +41,11 @@
     "backgroundAudioFailed": "Lecture en fond échouée",
     "resuming": "Reprise de la lecture…",
     "slowLoading": "Le chargement traîne…",
-    "switchingPlayer": "Bascule du lecteur…"
+    "backgroundPlaying": "Lecture en fond",
+    "backToVideo": "Revenir à la vidéo",
+    "play": "Lecture",
+    "pause": "Pause",
+    "stopPlayback": "Arrêter"
   },
   "errors": {
     "empty": "Entre une URL",
@@ -124,7 +128,7 @@
     "theme": "Thème",
     "about": "À propos",
     "floatingOverApps": "Fenêtre flottante par-dessus les autres apps",
-    "floatingOverAppsHint": "En quittant l'app pendant que la bulle joue, la vidéo continue dans une petite fenêtre Android. Expérimental.",
+    "floatingOverAppsHint": "En quittant l'app pendant que la bulle joue, la vidéo continue dans une fenêtre Android, avec lecture/pause. Sa taille est gérée par Android : pince-la pour l'agrandir.",
     "off": "Non",
     "on": "Oui"
   },

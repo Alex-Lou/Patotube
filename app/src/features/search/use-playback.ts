@@ -40,7 +40,11 @@ interface PlaybackState {
       onDownload?: ((track: SearchResult) => void) | null;
     },
   ) => void;
-  /** Move the current track to another visible player. */
+  /** Show the playing track in the other visible player: the same
+   *  <video> moves over, no reload, no pause. */
+  show: (mode: VisibleMode) => void;
+  /** Fresh visible player at `startAt` (coming back from the native
+   *  background player). */
   switchTo: (mode: VisibleMode, startAt: number) => void;
   /** Native player took over; the visible player unmounts. */
   toBackground: (returnTo: VisibleMode | null) => void;
@@ -71,6 +75,13 @@ export const usePlayback = create<PlaybackState>((set, get) => ({
       returnTo: null,
       onDownload: opts.onDownload ?? null,
     });
+  },
+
+  show: (mode) => {
+    const { mode: current, track } = get();
+    if (!track || (current !== 'dialog' && current !== 'floating')) return;
+    generation++;
+    set({ mode, returnTo: null });
   },
 
   switchTo: (mode, startAt) => {

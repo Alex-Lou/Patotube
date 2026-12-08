@@ -1,8 +1,14 @@
 package io.patotube.app
 
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -10,6 +16,8 @@ import android.util.Log
 import android.util.Rational
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 
@@ -32,12 +40,72 @@ class MainActivity : TauriActivity() {
       val wv = webViewRef?.get() ?: return
       wv.post { wv.evaluateJavascript(js, null) }
     }
+
+    /** Broadcast sent by the play/pause button of the PiP window. */
+    private const val ACTION_PIP_TOGGLE = "io.patotube.app.PIP_TOGGLE"
+
+    @Volatile
+    private var activityRef: WeakReference<MainActivity>? = null
+
+    /** Called when the floating player's state changes: keeps the PiP
+     *  window's play/pause button in step (also while it shows). */
+    fun refreshPipParams() {
+      val activity = activityRef?.get() ?: return
+      activity.runOnUiThread { activity.applyPipParams() }
+    }
+  }
+
+  private val pipToggleReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      postJs("window.__patotubePipToggle && window.__patotubePipToggle();")
+    }
+  }
+
+  @RequiresApi(Build.VERSION_CODES.O)
+  private fun pipParams(): PictureInPictureParams {
+    val playing = PatoMobileBridge.pipPlaying
+    val label = if (playing) "Pause" else "Lecture"
+    val toggle = RemoteAction(
+      Icon.createWithResource(
+        this,
+        if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+      ),
+      label,
+      label,
+      PendingIntent.getBroadcast(
+        this,
+        0,
+        Intent(ACTION_PIP_TOGGLE).setPackage(packageName),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      ),
+    )
+    return PictureInPictureParams.Builder()
+      .setAspectRatio(Rational(16, 9))
+      .setActions(listOf(toggle))
+      .build()
+  }
+
+  private fun applyPipParams() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    try {
+      setPictureInPictureParams(pipParams())
+    } catch (t: Throwable) {
+      Log.w("PatoMainActivity", "picture-in-picture params refused", t)
+    }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     intent?.let { capturePendingIntent(it) }
+    activityRef = WeakReference(this)
+    // Only our own PiP button (setPackage) may toggle playback.
+    ContextCompat.registerReceiver(
+      this,
+      pipToggleReceiver,
+      IntentFilter(ACTION_PIP_TOGGLE),
+      ContextCompat.RECEIVER_NOT_EXPORTED,
+    )
   }
 
   /**
@@ -59,9 +127,7 @@ class MainActivity : TauriActivity() {
     super.onUserLeaveHint()
     if (!PatoMobileBridge.pipWanted || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     try {
-      enterPictureInPictureMode(
-        PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build(),
-      )
+      enterPictureInPictureMode(pipParams())
     } catch (t: Throwable) {
       // PiP disabled for the app in system settings, OEM refusal…:
       // fall back to the usual background hand-off.
@@ -112,6 +178,12 @@ class MainActivity : TauriActivity() {
 
   override fun onDestroy() {
     if (webViewRef?.get() === liveWebView) webViewRef = null
+    if (activityRef?.get() === this) activityRef = null
+    try {
+      unregisterReceiver(pipToggleReceiver)
+    } catch (_: IllegalArgumentException) {
+      /* never registered */
+    }
     super.onDestroy()
   }
 

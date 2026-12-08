@@ -64,6 +64,11 @@ class PatoMobileBridge(
         @Volatile
         var pipWanted: Boolean = false
 
+        /** Whether the floating player plays: picks the PiP window's
+         *  play/pause button. */
+        @Volatile
+        var pipPlaying: Boolean = false
+
         /** Upper bound for readFileBase64 (in-app player on Android). */
         private const val MAX_INLINE_PLAYBACK_BYTES = 150L * 1024L * 1024L
     }
@@ -101,9 +106,13 @@ class PatoMobileBridge(
         }
     }
 
+    /** `wanted`: leaving the app should open picture-in-picture.
+     *  `playing`: which button (pause or play) the PiP window shows. */
     @JavascriptInterface
-    fun setPipWanted(wanted: Boolean) {
+    fun setPipState(wanted: Boolean, playing: Boolean) {
         pipWanted = wanted
+        pipPlaying = playing
+        MainActivity.refreshPipParams()
     }
 
     /** "Listen in background" mode: hand audio to a native Android
@@ -136,6 +145,16 @@ class PatoMobileBridge(
      *  into a visible player at the right spot. */
     @JavascriptInterface
     fun getBackgroundPositionMs(): Int = MediaPlaybackService.currentPositionMs() ?: -1
+
+    /** In-app mini bar while the native player plays. */
+    @JavascriptInterface
+    fun isBackgroundPlaying(): Boolean = MediaPlaybackService.isBackgroundPlaying()
+
+    @JavascriptInterface
+    fun toggleBackgroundAudio() = MediaPlaybackService.toggleBackgroundAudio(context)
+
+    @JavascriptInterface
+    fun endBackgroundAudio() = MediaPlaybackService.endBackgroundAudio(context)
 
     private var wakeLock: PowerManager.WakeLock? = null
 

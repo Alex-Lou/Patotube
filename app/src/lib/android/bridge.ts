@@ -22,9 +22,10 @@ interface PatoMobileBridge {
   /** Lets Kotlin know if a <video>/<audio> element is currently
    *  playing — keeps the WebView alive while the app is in background. */
   setMediaPlaying(playing: boolean): void;
-  /** Whether leaving the app should turn it into a picture-in-picture
-   *  window (floating player playing, option on). */
-  setPipWanted?(wanted: boolean): void;
+  /** `wanted`: leaving the app turns it into a picture-in-picture
+   *  window (floating player playing, option on). `playing`: the PiP
+   *  window shows a pause button, else a play button. */
+  setPipState?(wanted: boolean, playing: boolean): void;
   /** "Listen in background" button: hand audio to a native Android
    *  MediaPlayer running in the foreground service. Survives screen
    *  lock, activity death, anything short of a force-stop. The UA
@@ -45,6 +46,11 @@ interface PatoMobileBridge {
   /** Live position of the native background player in ms, or -1 when
    *  no background session is alive. */
   getBackgroundPositionMs(): number;
+  /** In-app mini bar controls of the native background player. */
+  isBackgroundPlaying?(): boolean;
+  toggleBackgroundAudio?(): void;
+  /** Same as the notification's Stop: ends the session. */
+  endBackgroundAudio?(): void;
 }
 
 interface BridgeCallbackResult {
@@ -77,6 +83,9 @@ declare global {
     /** Called by MainActivity when the app enters / leaves
      *  picture-in-picture. */
     __patotubeOnPip?: (inPip: boolean) => void;
+    /** Called by MainActivity when the PiP window's play/pause button
+     *  is tapped. */
+    __patotubePipToggle?: () => void;
   }
 }
 
@@ -148,11 +157,12 @@ export function setMediaPlayingNative(playing: boolean): void {
   }
 }
 
-/** Tell Kotlin whether leaving the app should open picture-in-picture.
+/** Tell Kotlin whether leaving the app should open picture-in-picture,
+ *  and whether the PiP window shows pause (playing) or play.
  *  No-op on desktop and on APKs without the binding. */
-export function setPipWantedNative(wanted: boolean): void {
+export function setPipStateNative(wanted: boolean, playing: boolean): void {
   try {
-    window.PatoMobile?.setPipWanted?.(wanted);
+    window.PatoMobile?.setPipState?.(wanted, playing);
   } catch {
     /* old APKs without this binding */
   }
@@ -224,6 +234,32 @@ export function backgroundPositionMsNative(): number | null {
     return typeof ms === 'number' && ms >= 0 ? ms : null;
   } catch {
     return null;
+  }
+}
+
+/** Whether the native background player is playing (not paused). */
+export function isBackgroundPlayingNative(): boolean {
+  try {
+    return window.PatoMobile?.isBackgroundPlaying?.() === true;
+  } catch {
+    return false;
+  }
+}
+
+export function toggleBackgroundAudioNative(): void {
+  try {
+    window.PatoMobile?.toggleBackgroundAudio?.();
+  } catch {
+    /* old APK without the binding */
+  }
+}
+
+/** Ends the background session like the notification's Stop. */
+export function endBackgroundAudioNative(): void {
+  try {
+    window.PatoMobile?.endBackgroundAudio?.();
+  } catch {
+    /* old APK without the binding */
   }
 }
 

@@ -116,6 +116,20 @@ class MediaPlaybackService : Service() {
 
     fun stopBackgroundAudio(context: Context) = sendIntent(context, ACTION_BG_STOP, null)
 
+    /** True while a background session is alive and playing. */
+    fun isBackgroundPlaying(): Boolean = instance?.let { it.bgPlayer != null && it.isPlaying } == true
+
+    /** In-app mini bar: same as the notification's play/pause and Stop.
+     *  Only sent to a live session (a cold start would need
+     *  startForeground within seconds and has nothing to play). */
+    fun toggleBackgroundAudio(context: Context) {
+      if (instance?.bgPlayer != null) sendIntent(context, ACTION_BG_TOGGLE, null)
+    }
+
+    fun endBackgroundAudio(context: Context) {
+      if (instance != null) sendIntent(context, ACTION_BG_STOP_USER, null)
+    }
+
     private fun sendIntent(context: Context, action: String?, args: Bundleish?) {
       val intent = Intent(context, MediaPlaybackService::class.java)
       action?.let { intent.action = it }
