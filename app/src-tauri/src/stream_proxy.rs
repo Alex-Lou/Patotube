@@ -306,6 +306,21 @@ pub async fn warm_adaptive(video_id: &str) -> Result<String, String> {
     Ok(get_or_resolve_adaptive(video_id).await?.video_url)
 }
 
+/// Android preview: local relay URLs for the picture and the sound.
+/// The WebView applies a request's Range to whatever stream a custom
+/// scheme returns, so patostream's 206 slices get cut a second time and
+/// everything past the first chunk reads as empty. The relay is real
+/// HTTP and answers ranges like a server.
+pub async fn relay_adaptive(video_id: &str) -> Result<(String, String), String> {
+    if !is_valid_video_id(video_id) {
+        return Err("invalid video id".into());
+    }
+    let s = get_or_resolve_adaptive(video_id).await?;
+    let video = crate::local_relay::register(s.video_url, s.user_agent.clone()).await?;
+    let audio = crate::local_relay::register(s.audio_url, s.user_agent).await?;
+    Ok((video, audio))
+}
+
 async fn get_or_resolve_adaptive(video_id: &str) -> Result<ResolvedAdaptive, String> {
     if let Some(entry) = ADAPTIVE_CACHE.get(video_id) {
         if entry.inserted.elapsed() < CACHE_TTL {

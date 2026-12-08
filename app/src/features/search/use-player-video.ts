@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { getTauri, isTauri, type SearchResult } from '@/lib/tauri/bindings';
+import { getTauri, isTauri, type SearchResult, type TauriApi } from '@/lib/tauri/bindings';
 import { bindMediaPlaybackNative, hasBackgroundAudio, isAndroid, logNative } from '@/lib/android/bridge';
 import { handoffToBackground } from './player-handoff';
 import { usePip } from './use-pip';
@@ -37,11 +37,19 @@ const MEDIA_ERRORS: Record<number, string> = {
 // December 2026 YouTube only serves picture and sound apart (VISIONOS):
 // `<id>.video` feeds the <video>, `<id>.audio` a hidden <audio> kept in
 // sync. In the browser preview the mock URL is already playable.
+// On Android both go through the local HTTP relay instead: the WebView
+// re-applies Range to custom-scheme responses, which breaks every read
+// past patostream's first 2 MiB chunk.
 async function buildVideoSrc(
+  api: TauriApi,
   videoId: string,
   mockUrl: string,
 ): Promise<{ src: string; audioSrc?: string }> {
   if (!isTauri()) return { src: mockUrl };
+  if (isAndroid()) {
+    const { videoUrl, audioUrl } = await api.getYoutubeRelayStreams(videoId);
+    return { src: videoUrl, audioSrc: audioUrl };
+  }
   const { convertFileSrc } = await import('@tauri-apps/api/core');
   return {
     src: convertFileSrc(`${videoId}.video`, 'patostream'),
@@ -213,7 +221,7 @@ export function usePlayerVideo(track: SearchResult, startAt: number) {
       try {
         const api = await getTauri();
         const mockUrl = await api.getYoutubeStreamUrl(track.videoId);
-        const srcs = await buildVideoSrc(track.videoId, mockUrl);
+        const srcs = await buildVideoSrc(api, track.videoId, mockUrl);
         logNative(`resolve ${track.videoId} ok +${Math.round(performance.now() - t0)}ms`);
         if (!cancelled) setStream({ kind: 'ready', ...srcs });
       } catch (err) {
