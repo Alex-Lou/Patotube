@@ -3,7 +3,7 @@
 # Reads version from app/package.json.
 set -eu
 export PATH=/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-cd /mnt/c/Users/34643/Desktop/Brol/Patotube
+cd /mnt/c/Users/34643/Desktop/Patotube
 
 echo "[1/4] pnpm install (Linux arch)..."
 yes | pnpm install --config.supported-architectures.os=linux --config.supported-architectures.cpu=x64 --config.supported-architectures.libc=glibc 2>&1 | tail -3 || true

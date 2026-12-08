@@ -10,7 +10,7 @@
 #   - ANDROID_HOME / NDK_HOME / JAVA_HOME set
 
 $ErrorActionPreference = 'Stop'
-$REPO  = "C:\Users\34643\Desktop\Brol\Patotube"
+$REPO  = "C:\Users\34643\Desktop\Patotube"
 $APP   = "$REPO\app"
 $STAGE = "$REPO\release-final"
 $KEY   = "$APP\.keys\patotube.key"
@@ -54,7 +54,7 @@ if ((Test-Path $so) -and (-not (Test-Path $jniDest))) {
 }
 
 Write-Host "`n=== 5/6 Build Linux via WSL (~9 min) ===" -ForegroundColor Cyan
-wsl bash /mnt/c/Users/34643/Desktop/Brol/Patotube/wsl-linux-build.sh
+wsl bash /mnt/c/Users/34643/Desktop/Patotube/wsl-linux-build.sh
 if ($LASTEXITCODE -ne 0) { throw "WSL Linux build failed ($LASTEXITCODE)" }
 
 Set-Location $REPO
