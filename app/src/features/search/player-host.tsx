@@ -55,10 +55,11 @@ function TrackPlayer({ track, startAt, mode }: TrackPlayerProps) {
   const inPip = usePip((s) => s.inPip);
   const floatingOverApps = useSettings((s) => s.floatingOverApps);
 
-  // Bubble playing + option on: leaving the app opens picture-in-picture.
+  // A video playing (full player or bubble) + option on: Home / Recents
+  // opens picture-in-picture instead of cutting the video.
   useEffect(() => {
-    setPipStateNative(mode === 'floating' && floatingOverApps && playing, playing);
-  }, [mode, floatingOverApps, playing]);
+    setPipStateNative(floatingOverApps && playing, playing);
+  }, [floatingOverApps, playing]);
   useEffect(() => () => setPipStateNative(false, false), []);
 
   // Play/pause button of the PiP window.
@@ -68,6 +69,16 @@ function TrackPlayer({ track, startAt, mode }: TrackPlayerProps) {
       if (window.__patotubePipToggle === togglePlay) delete window.__patotubePipToggle;
     };
   }, [togglePlay]);
+
+  // The picture-in-picture window's close button ends the playback
+  // (otherwise the sound would go on with nothing on screen).
+  const close = usePlayback((s) => s.close);
+  useEffect(() => {
+    window.__patotubeOnPipClosed = close;
+    return () => {
+      if (window.__patotubeOnPipClosed === close) delete window.__patotubeOnPipClosed;
+    };
+  }, [close]);
 
   // Entering PiP never pauses: the window opens on a playing video.
   useEffect(() => {
