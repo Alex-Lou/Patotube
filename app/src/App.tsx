@@ -276,7 +276,7 @@ export function App() {
         <Header />
 
         <main className="mx-auto flex w-full max-w-3xl lg:max-w-5xl xl:max-w-6xl flex-1 flex-col gap-6 px-4 sm:px-6 lg:px-10 py-6 overflow-hidden">
-          <section className="mx-auto w-full max-w-2xl animate-fade-in">
+          <section className="mx-auto flex min-h-0 w-full max-w-2xl flex-col animate-fade-in">
             <UrlInput onResolved={setPendingPreview} />
           </section>
 

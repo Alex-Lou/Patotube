@@ -129,7 +129,9 @@ export function SearchResults({ results, loading, error, onPick, onPlay }: Searc
         initial={{ opacity: 0, y: -4 }}
         animate={{ opacity: 1, y: 0 }}
         exit={{ opacity: 0 }}
-        className="space-y-1.5"
+        // The page itself never scrolls (main is overflow-hidden): the
+        // list gets its own scroll so results past the screen stay reachable.
+        className="min-h-0 space-y-1.5 overflow-y-auto overscroll-contain"
         aria-label={t('search.resultsLabel')}
       >
         {results.map((r) => (
