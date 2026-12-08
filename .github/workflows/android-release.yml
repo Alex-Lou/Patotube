@@ -1,16 +1,27 @@
 name: Android release APK
 
-# Rebuilds the release APK on GitHub, from any commit, exactly as the
-# release PC does: universal APK (every ABI), signed with Patotube's
-# own key, published as a *pre-release* named `Patotube.apk`. Never
-# "latest": promoting it to a real release stays a manual choice.
+# Builds the release APK on GitHub: universal APK (every ABI), signed
+# with Patotube's own key (the release PC's debug.keystore).
 #
-# Rolling back: build the old commit with a higher `version` (e.g. the
-# 0.6.26 code as 0.6.28) — phones only accept a higher versionCode.
+# - Every push to main that touches the app publishes it as the
+#   *latest* release `Patotube.apk` (what WuOS installs). The version
+#   is the code's, or one patch above the last release when the code
+#   was not bumped: phones only accept a higher versionCode.
+# - Run by hand (Actions → Run workflow) it builds any commit as a
+#   *pre-release*, to try on a phone before it ships.
+#
+# Rolling back: run it by hand on the old commit with a higher
+# `version` (e.g. the 0.6.26 code as 0.6.30), then set it as latest.
 #
 # Needs the secret ANDROID_DEBUG_KEYSTORE_B64 (base64 of the release
 # PC's ~/.android/debug.keystore, which signs every Patotube APK).
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/android-release.yml'
   workflow_dispatch:
     inputs:
       commit:
@@ -24,6 +35,8 @@ on:
 
 permissions:
   contents: write
+  # Redeploys the landing once a release is out (its version + date).
+  actions: write
 
 concurrency:
   group: android-release
@@ -46,7 +59,21 @@ jobs:
         id: version
         env:
           OVERRIDE: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            # Code's version, or one patch above the latest release.
+            last=$( (gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name || true) | sed -E 's/^v//; s/-.*//')
+            OVERRIDE=$(LAST="$last" node -e '
+              const code = require("./app/src-tauri/tauri.conf.json").version;
+              const p = (v) => v.split(".").map(Number);
+              const last = process.env.LAST;
+              if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(last)) { console.log(code); process.exit(0); }
+              const [c, l] = [p(code), p(last)];
+              const newer = c[0] - l[0] || c[1] - l[1] || c[2] - l[2];
+              console.log(newer > 0 ? code : `${l[0]}.${l[1]}.${l[2] + 1}`);')
+            echo "publishing as $OVERRIDE (code: $(node -p "require('./app/src-tauri/tauri.conf.json').version"), last release: ${last:-none})"
+          fi
           if [ -n "$OVERRIDE" ]; then
             echo "$OVERRIDE" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
               || { echo "version must look like 1.2.3, got: $OVERRIDE"; exit 1; }
@@ -122,7 +149,29 @@ jobs:
             || { echo "wrong signing certificate: phones would refuse the update"; exit 1; }
           cp "$apk" Patotube.apk
 
+      - name: Publish latest release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: v${{ steps.version.outputs.version }}
+          target_commitish: ${{ steps.version.outputs.sha }}
+          prerelease: false
+          make_latest: 'true'
+          files: Patotube.apk
+          body: |
+            Built on GitHub from `${{ steps.version.outputs.sha }}` (push to main), version ${{ steps.version.outputs.version }}.
+
+            Signed with Patotube's key (certificate SHA-256 `${{ env.EXPECTED_CERT_SHA256 }}`): installs over the current app.
+
+      - name: Refresh the landing (version + date)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deploy-landing.yml --repo "$GITHUB_REPOSITORY" --ref main
+
       - name: Publish pre-release
+        if: github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version }}-rebuild.${{ github.run_number }}

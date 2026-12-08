@@ -48,6 +48,17 @@ jobs:
       - name: Package the browser extension
         run: cd extension && zip -r ../landing/public/patotube-extension.zip . -x 'README.md' '*.DS_Store'
 
+      # Version + date shown on the site: the latest GitHub release.
+      - name: Read the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          date=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .published_at | cut -c1-10)
+          echo "latest release: $tag ($date)"
+          echo "PUBLIC_APP_VERSION=${tag#v}" >> "$GITHUB_ENV"
+          echo "PUBLIC_APP_RELEASE_DATE=$date" >> "$GITHUB_ENV"
+
       - name: Build landing
         run: pnpm --filter patotube-landing build
 
