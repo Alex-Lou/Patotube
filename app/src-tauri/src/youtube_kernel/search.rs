@@ -366,14 +366,14 @@ mod tests {
                     {"shelfRenderer":{}},
                     {"videoRenderer":{"videoId":"a2","title":{"simpleText":"B"}}}
                 ]}},
-                {"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"EpcDEgVoZWxsbw-_%3D"}}}}
+                {"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"next-page_token%3D"}}}}
             ]}}}}}"#,
         )
         .unwrap();
         let p = parse_page(&v);
         let ids: Vec<_> = p.results.iter().map(|r| r.video_id.as_str()).collect();
         assert_eq!(ids, ["a1", "a2"]);
-        assert_eq!(p.continuation.as_deref(), Some("EpcDEgVoZWxsbw-_%3D"));
+        assert_eq!(p.continuation.as_deref(), Some("next-page_token%3D"));
     }
 
     #[test]
@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn continuation_tokens_are_checked() {
-        assert!(valid_continuation("EpcDEgVoZWxsbw-_%3D"));
+        assert!(valid_continuation("next-page_token%3D"));
         assert!(!valid_continuation(""));
         assert!(!valid_continuation("abc def"));
         assert!(!valid_continuation("a/b"));
