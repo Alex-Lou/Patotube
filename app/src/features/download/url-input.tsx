@@ -7,12 +7,14 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { detectPlatform } from '@/lib/core/platform';
 import { extractFirstUrl, validateUrl } from '@/lib/core/url';
-import { getTauri, type SearchResult } from '@/lib/tauri/bindings';
+import { getTauri, type PlaylistResult, type SearchResult } from '@/lib/tauri/bindings';
 import type { MediaInfo } from '@/lib/core/types';
 import { PlatformBadge } from './platform-badge';
 import { SearchResults } from '@/features/search/search-results';
 import { usePlayback } from '@/features/search/use-playback';
-import { useSearchPages } from '@/features/search/use-search-pages';
+import { useSearchPages, usePlaylistSearchPages } from '@/features/search/use-search-pages';
+import { PlaylistResults } from '@/features/search/playlist-results';
+import { PlaylistView } from '@/features/search/playlist-view';
 import { PlayerDownloadDialog } from '@/features/search/player-download-dialog';
 
 const SEARCH_DEBOUNCE_MS = 400;
@@ -39,6 +41,8 @@ function persistValue(v: string): void {
   }
 }
 
+type SearchKind = 'videos' | 'playlists';
+
 interface UrlInputProps {
   onResolved: (info: MediaInfo) => void;
 }
@@ -53,7 +57,17 @@ export function UrlInput({ onResolved }: UrlInputProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const search = useSearchPages();
-  const { cancel: cancelSearch, pending: searchPending, run: runSearch } = search;
+  const playlists = usePlaylistSearchPages();
+  const { cancel: cancelVideoSearch, pending: videoPending, run: runVideoSearch } = search;
+  const { cancel: cancelPlaylistSearch, pending: playlistPending, run: runPlaylistSearch } = playlists;
+  // « Vidéos » by default: the search as it always was.
+  const [kind, setKind] = useState<SearchKind>('videos');
+  const [openPlaylist, setOpenPlaylist] = useState<PlaylistResult | null>(null);
+  const cancelSearch = () => {
+    cancelVideoSearch();
+    cancelPlaylistSearch();
+    setOpenPlaylist(null);
+  };
   const [downloadFromPlayer, setDownloadFromPlayer] = useState<SearchResult | null>(null);
 
   // Strict URL detection: the whole trimmed value must parse as an
@@ -78,17 +92,35 @@ export function UrlInput({ onResolved }: UrlInputProps) {
   const isSearchMode = trimmed.length >= SEARCH_MIN_LENGTH && !looksLikeUrl;
 
   // Every keystroke marks a new search (older answers are dropped by
-  // useSearchPages); the request itself waits for the debounce.
+  // usePagedList); the request itself waits for the debounce. Only the
+  // chosen kind is fetched; the other list is emptied (memory).
   useEffect(() => {
+    setOpenPlaylist(null);
     if (!isSearchMode) {
-      cancelSearch();
+      cancelVideoSearch();
+      cancelPlaylistSearch();
       return;
     }
     const q = value.trim();
-    searchPending();
-    const handle = setTimeout(() => void runSearch(q), SEARCH_DEBOUNCE_MS);
+    const [pending, run, cancelOther] =
+      kind === 'videos'
+        ? [videoPending, runVideoSearch, cancelPlaylistSearch]
+        : [playlistPending, runPlaylistSearch, cancelVideoSearch];
+    cancelOther();
+    pending();
+    const handle = setTimeout(() => void run(q), SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(handle);
-  }, [value, isSearchMode, cancelSearch, searchPending, runSearch]);
+  }, [
+    value,
+    isSearchMode,
+    kind,
+    cancelVideoSearch,
+    cancelPlaylistSearch,
+    videoPending,
+    playlistPending,
+    runVideoSearch,
+    runPlaylistSearch,
+  ]);
 
   const handlePaste = async () => {
     // Browser API first, fallback to Tauri (WebView restrictions on Android).
@@ -177,7 +209,8 @@ export function UrlInput({ onResolved }: UrlInputProps) {
     }
     // Keyword path: too-short query is a no-op, not an error.
     if (trimmed.length < SEARCH_MIN_LENGTH) return;
-    void runSearch(trimmed);
+    setOpenPlaylist(null);
+    void (kind === 'videos' ? runVideoSearch(trimmed) : runPlaylistSearch(trimmed));
   };
 
   // Search row → "Télécharger" (click on title or kebab menu). We
@@ -286,7 +319,29 @@ export function UrlInput({ onResolved }: UrlInputProps) {
         </AnimatePresence>
       </div>
 
-      {isSearchMode && (
+      {isSearchMode && !openPlaylist && (
+        <div role="radiogroup" aria-label={t('search.kindLabel')} className="flex gap-2 px-1">
+          {(['videos', 'playlists'] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              role="radio"
+              aria-checked={kind === k}
+              onClick={() => setKind(k)}
+              className={
+                'h-8 rounded-full px-3.5 text-[13px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
+                (kind === k
+                  ? 'bg-duck text-black'
+                  : 'border border-border bg-muted text-foreground hover:bg-muted/70')
+              }
+            >
+              {t(k === 'videos' ? 'search.kindVideos' : 'search.kindPlaylists')}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {isSearchMode && kind === 'videos' && (
         <SearchResults
           results={search.results}
           loading={search.searching}
@@ -298,6 +353,32 @@ export function UrlInput({ onResolved }: UrlInputProps) {
           moreError={search.moreError}
           onLoadMore={search.loadMore}
         />
+      )}
+
+      {isSearchMode && kind === 'playlists' && (
+        <>
+          {/* Kept mounted while a playlist is open, so "back" finds the
+              list as it was left (no new request). */}
+          <PlaylistResults
+            results={playlists.results}
+            loading={playlists.searching}
+            error={playlists.error === null ? null : playlists.error || t('search.failed')}
+            onOpen={setOpenPlaylist}
+            hasMore={playlists.hasMore}
+            loadingMore={playlists.loadingMore}
+            moreError={playlists.moreError}
+            onLoadMore={playlists.loadMore}
+            hidden={openPlaylist !== null}
+          />
+          {openPlaylist && (
+            <PlaylistView
+              playlist={openPlaylist}
+              onBack={() => setOpenPlaylist(null)}
+              onPick={handlePick}
+              onPlay={handlePlay}
+            />
+          )}
+        </>
       )}
 
       <PlayerDownloadDialog

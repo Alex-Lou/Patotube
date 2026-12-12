@@ -93,6 +93,11 @@ class PatoMobileBridge(
     @JavascriptInterface
     fun setMediaPlaying(playing: Boolean) {
         isMediaPlaying = playing
+        // Like YouTube: the screen stays on while a video plays, and
+        // may sleep again once it is paused or stopped. Only applies
+        // while the WebView is on screen (in-app or PiP window).
+        // JS interface calls arrive off the UI thread: post it.
+        webView.post { webView.keepScreenOn = playing }
         if (playing) {
             acquireWakeLock()
             MediaPlaybackService.start(context)

@@ -49,7 +49,20 @@
     "loadingMore": "Chargement de la suite…",
     "loadMoreFailed": "La suite n'a pas pu se charger",
     "retry": "Réessayer",
-    "end": "Fin des résultats"
+    "end": "Fin des résultats",
+    "kindLabel": "Type de résultats",
+    "kindVideos": "Vidéos",
+    "kindPlaylists": "Playlists"
+  },
+  "playlist": {
+    "resultsLabel": "Playlists trouvées",
+    "open": "Ouvrir la playlist {{title}}",
+    "label": "Playlist",
+    "videoCount_one": "{{count}} vidéo",
+    "videoCount_other": "{{count}} vidéos",
+    "back": "Retour aux playlists",
+    "empty": "Aucune vidéo lisible dans cette playlist",
+    "failed": "La playlist n'a pas pu se charger"
   },
   "errors": {
     "empty": "Entre une URL",

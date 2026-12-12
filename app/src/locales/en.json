@@ -49,7 +49,20 @@
     "loadingMore": "Loading more…",
     "loadMoreFailed": "Couldn't load more results",
     "retry": "Retry",
-    "end": "End of results"
+    "end": "End of results",
+    "kindLabel": "Result type",
+    "kindVideos": "Videos",
+    "kindPlaylists": "Playlists"
+  },
+  "playlist": {
+    "resultsLabel": "Playlists found",
+    "open": "Open playlist {{title}}",
+    "label": "Playlist",
+    "videoCount_one": "{{count}} video",
+    "videoCount_other": "{{count}} videos",
+    "back": "Back to playlists",
+    "empty": "No playable video in this playlist",
+    "failed": "The playlist could not load"
   },
   "errors": {
     "empty": "Please enter a URL",
