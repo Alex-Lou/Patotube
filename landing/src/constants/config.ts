@@ -4,9 +4,9 @@
 // which then redeploys this site with the latest release's version and
 // date (deploy-landing.yml reads them from GitHub). The values after
 // `||` only serve local builds.
-export const APP_VERSION: string = import.meta.env.PUBLIC_APP_VERSION || '0.6.27';
+export const APP_VERSION: string = import.meta.env.PUBLIC_APP_VERSION || '0.6.28';
 // Release day of APP_VERSION (YYYY-MM-DD), shown next to the version.
-export const APP_RELEASE_DATE: string = import.meta.env.PUBLIC_APP_RELEASE_DATE || '2026-12-08';
+export const APP_RELEASE_DATE: string = import.meta.env.PUBLIC_APP_RELEASE_DATE || '2026-12-12';
 // Windows / Linux are still built on the release PC (they need the
 // desktop updater key): pinned to the last release that has them.
 export const DESKTOP_VERSION = '0.6.26';
