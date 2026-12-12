@@ -169,6 +169,14 @@ pub async fn search_youtube(
 }
 
 #[tauri::command]
+pub async fn search_youtube_page(
+    query: String,
+    continuation: Option<String>,
+) -> Result<crate::youtube_kernel::search::SearchPage, String> {
+    crate::youtube_kernel::search::search_page(&query, continuation.as_deref()).await
+}
+
+#[tauri::command]
 pub async fn get_youtube_stream_url(video_id: String) -> Result<String, String> {
     // The preview plays the split picture + sound through patostream
     // (`<id>.video` / `<id>.audio`): resolve them now, warming the

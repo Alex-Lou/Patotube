@@ -105,6 +105,27 @@ export function mockTauri(): TauriApi {
         published: `${i + 1} day${i === 0 ? '' : 's'} ago`,
       }));
     },
+    async searchYoutubePage(query: string, continuation: string | null) {
+      await sleep(350);
+      // A next page comes with its token only, like the real one.
+      const q = continuation ? 'mock' : query.trim();
+      if (!q) return { results: [], continuation: null };
+      // Six pages of 20, token = next page number.
+      const page = continuation ? Number(continuation) : 0;
+      const results = Array.from({ length: 20 }, (_, i) => {
+        const n = page * 20 + i;
+        return {
+          videoId: `mock${n.toString().padStart(3, '0')}`,
+          title: `${q} — mock result #${n + 1}`,
+          channel: `Mock channel ${(n % 7) + 1}`,
+          durationSeconds: 60 + n * 47,
+          thumbnailUrl: `https://picsum.photos/seed/${q}-${n}/320/180`,
+          viewCount: Math.floor(1000 * Math.pow(10, n % 5)),
+          published: `${n + 1} days ago`,
+        };
+      });
+      return { results, continuation: page < 5 ? String(page + 1) : null };
+    },
     async onProgress(handler) {
       progressHandlers.add(handler);
       const unlisten: Unlisten = () => progressHandlers.delete(handler) as unknown as void;

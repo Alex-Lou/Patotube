@@ -45,7 +45,11 @@
     "backToVideo": "Back to video",
     "play": "Play",
     "pause": "Pause",
-    "stopPlayback": "Stop"
+    "stopPlayback": "Stop",
+    "loadingMore": "Loading more…",
+    "loadMoreFailed": "Couldn't load more results",
+    "retry": "Retry",
+    "end": "End of results"
   },
   "errors": {
     "empty": "Please enter a URL",
