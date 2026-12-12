@@ -95,6 +95,10 @@ jobs:
           [ -n "$KEYSTORE_B64" ] || { echo "secret ANDROID_DEBUG_KEYSTORE_B64 is missing"; exit 1; }
           mkdir -p ~/.android
           echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+          # The Android build looks for debug.keystore under ANDROID_USER_HOME
+          # first, and makes a new random key where it finds none: point it
+          # at the one just installed.
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
 
       - uses: pnpm/action-setup@v4
         with:
@@ -109,6 +113,18 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+
+      # Fails in a minute, before the long build, when the secret holds
+      # another key. The fingerprint printed is public (it is pinned above).
+      - name: Check the signing key
+        run: |
+          set -o pipefail
+          fp=$(keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey \
+                 | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr 'A-F' 'a-f') \
+            || { echo "the secret is not a debug keystore readable with the default password"; exit 1; }
+          echo "secret key SHA-256: $fp"
+          [ "$fp" = "$EXPECTED_CERT_SHA256" ] \
+            || { echo "the secret ANDROID_DEBUG_KEYSTORE_B64 holds another key than Patotube's"; exit 1; }
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -145,8 +161,12 @@ jobs:
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           cert=$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
           echo "certificate SHA-256: $cert"
-          [ "$cert" = "$EXPECTED_CERT_SHA256" ] \
-            || { echo "wrong signing certificate: phones would refuse the update"; exit 1; }
+          if [ "$cert" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "wrong signing certificate: phones would refuse the update"
+            echo "debug keystores on this machine:"
+            find "$HOME" "$ANDROID_HOME" /usr/local/lib/android -name debug.keystore 2>/dev/null || true
+            exit 1
+          fi
           cp "$apk" Patotube.apk
 
       - name: Publish latest release
