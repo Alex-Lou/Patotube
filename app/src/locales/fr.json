@@ -45,7 +45,11 @@
     "backToVideo": "Revenir à la vidéo",
     "play": "Lecture",
     "pause": "Pause",
-    "stopPlayback": "Arrêter"
+    "stopPlayback": "Arrêter",
+    "loadingMore": "Chargement de la suite…",
+    "loadMoreFailed": "La suite n'a pas pu se charger",
+    "retry": "Réessayer",
+    "end": "Fin des résultats"
   },
   "errors": {
     "empty": "Entre une URL",

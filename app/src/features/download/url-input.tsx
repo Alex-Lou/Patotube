@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, ClipboardPaste, X, Download, Search } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -12,11 +12,11 @@ import type { MediaInfo } from '@/lib/core/types';
 import { PlatformBadge } from './platform-badge';
 import { SearchResults } from '@/features/search/search-results';
 import { usePlayback } from '@/features/search/use-playback';
+import { useSearchPages } from '@/features/search/use-search-pages';
 import { PlayerDownloadDialog } from '@/features/search/player-download-dialog';
 
 const SEARCH_DEBOUNCE_MS = 400;
 const SEARCH_MIN_LENGTH = 3;
-const SEARCH_LIMIT = 8;
 // Survives across app restart + Android background→foreground (which
 // kills the WebView under memory pressure). User picks up exactly
 // where they left off, e.g. after a YouTube detour from the kebab.
@@ -52,9 +52,8 @@ export function UrlInput({ onResolved }: UrlInputProps) {
   };
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
+  const search = useSearchPages();
+  const { cancel: cancelSearch, pending: searchPending, run: runSearch } = search;
   const [downloadFromPlayer, setDownloadFromPlayer] = useState<SearchResult | null>(null);
 
   // Strict URL detection: the whole trimmed value must parse as an
@@ -78,38 +77,18 @@ export function UrlInput({ onResolved }: UrlInputProps) {
   const platform = trimmed && looksLikeUrl ? detectPlatform(trimmed) : null;
   const isSearchMode = trimmed.length >= SEARCH_MIN_LENGTH && !looksLikeUrl;
 
-  // Bumped on every keystroke; the in-flight search compares its
-  // captured id to the current ref to drop stale responses.
-  const searchSeq = useRef(0);
-
+  // Every keystroke marks a new search (older answers are dropped by
+  // useSearchPages); the request itself waits for the debounce.
   useEffect(() => {
     if (!isSearchMode) {
-      setResults([]);
-      setSearching(false);
-      setSearchError(null);
+      cancelSearch();
       return;
     }
     const q = value.trim();
-    const seq = ++searchSeq.current;
-    setSearching(true);
-    setSearchError(null);
-    const handle = setTimeout(async () => {
-      try {
-        const api = await getTauri();
-        const r = await api.searchYoutube(q, SEARCH_LIMIT);
-        if (seq !== searchSeq.current) return;
-        setResults(r);
-      } catch (err) {
-        if (seq !== searchSeq.current) return;
-        const raw = err instanceof Error ? err.message : String(err);
-        setSearchError(raw || t('search.failed'));
-        setResults([]);
-      } finally {
-        if (seq === searchSeq.current) setSearching(false);
-      }
-    }, SEARCH_DEBOUNCE_MS);
+    searchPending();
+    const handle = setTimeout(() => void runSearch(q), SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(handle);
-  }, [value, isSearchMode, t]);
+  }, [value, isSearchMode, cancelSearch, searchPending, runSearch]);
 
   const handlePaste = async () => {
     // Browser API first, fallback to Tauri (WebView restrictions on Android).
@@ -162,7 +141,7 @@ export function UrlInput({ onResolved }: UrlInputProps) {
       const info = await api.fetchMediaInfo(v.url);
       onResolved(info);
       setValue('');
-      setResults([]);
+      cancelSearch();
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
       const lines = raw.split('\n').filter((l) => l.trim().length > 0);
@@ -185,7 +164,6 @@ export function UrlInput({ onResolved }: UrlInputProps) {
     // "URL invalide" lingering after a URL DL when the user pivots
     // back to keyword search.
     setError(null);
-    setSearchError(null);
 
     const trimmed = value.trim();
     if (!trimmed) {
@@ -199,28 +177,7 @@ export function UrlInput({ onResolved }: UrlInputProps) {
     }
     // Keyword path: too-short query is a no-op, not an error.
     if (trimmed.length < SEARCH_MIN_LENGTH) return;
-    searchSeq.current++;
-    void runSearchNow(trimmed);
-  };
-
-  const runSearchNow = async (q: string) => {
-    if (q.length < SEARCH_MIN_LENGTH) return;
-    const seq = ++searchSeq.current;
-    setSearching(true);
-    setSearchError(null);
-    try {
-      const api = await getTauri();
-      const r = await api.searchYoutube(q, SEARCH_LIMIT);
-      if (seq !== searchSeq.current) return;
-      setResults(r);
-    } catch (err) {
-      if (seq !== searchSeq.current) return;
-      const raw = err instanceof Error ? err.message : String(err);
-      setSearchError(raw || t('search.failed'));
-      setResults([]);
-    } finally {
-      if (seq === searchSeq.current) setSearching(false);
-    }
+    void runSearch(trimmed);
   };
 
   // Search row → "Télécharger" (click on title or kebab menu). We
@@ -247,7 +204,6 @@ export function UrlInput({ onResolved }: UrlInputProps) {
             onChange={(e) => {
               setValue(e.target.value);
               if (error) setError(null);
-              if (searchError) setSearchError(null);
             }}
             onPaste={handleNativePaste}
             placeholder={t('url.placeholder')}
@@ -301,7 +257,7 @@ export function UrlInput({ onResolved }: UrlInputProps) {
               initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0 }}
-              className="text-xs text-destructive"
+              className="text-destructive text-xs"
             >
               {error}
             </motion.p>
@@ -320,23 +276,27 @@ export function UrlInput({ onResolved }: UrlInputProps) {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="text-xs text-muted-foreground"
+              className="text-muted-foreground text-xs"
             >
               {t('search.hint')}
             </motion.span>
           ) : (
-            <span className="text-xs text-muted-foreground">{t('app.tagline')}</span>
+            <span className="text-muted-foreground text-xs">{t('app.tagline')}</span>
           )}
         </AnimatePresence>
       </div>
 
       {isSearchMode && (
         <SearchResults
-          results={results}
-          loading={searching}
-          error={searchError}
+          results={search.results}
+          loading={search.searching}
+          error={search.error === null ? null : search.error || t('search.failed')}
           onPick={handlePick}
           onPlay={handlePlay}
+          hasMore={search.hasMore}
+          loadingMore={search.loadingMore}
+          moreError={search.moreError}
+          onLoadMore={search.loadMore}
         />
       )}
 
@@ -347,7 +307,7 @@ export function UrlInput({ onResolved }: UrlInputProps) {
           setDownloadFromPlayer(null);
           usePlayback.getState().close();
           setValue('');
-          setResults([]);
+          cancelSearch();
         }}
       />
     </form>

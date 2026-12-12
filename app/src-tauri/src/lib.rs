@@ -83,6 +83,7 @@ pub fn run() {
             commands::open_path,
             commands::show_in_folder,
             commands::search_youtube,
+            commands::search_youtube_page,
             commands::get_youtube_stream_url,
             commands::get_youtube_native_stream,
             commands::get_youtube_relay_streams,

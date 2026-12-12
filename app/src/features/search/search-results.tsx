@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Play,
@@ -8,6 +8,7 @@ import {
   Link as LinkIcon,
   Eye,
   ExternalLink,
+  RotateCw,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -35,10 +36,50 @@ interface SearchResultsProps {
   onPick: (r: SearchResult) => void;
   /** Open the in-app preview player. */
   onPlay: (r: SearchResult) => void;
+  /** YouTube has a next page (and the memory cap is not reached). */
+  hasMore: boolean;
+  loadingMore: boolean;
+  /** The last next-page request failed: wait for a tap on "retry". */
+  moreError: boolean;
+  onLoadMore: () => void;
 }
 
-export function SearchResults({ results, loading, error, onPick, onPlay }: SearchResultsProps) {
+// Start fetching the next page this far before the end of the list.
+const PREFETCH_MARGIN_PX = 600;
+
+export function SearchResults({
+  results,
+  loading,
+  error,
+  onPick,
+  onPlay,
+  hasMore,
+  loadingMore,
+  moreError,
+  onLoadMore,
+}: SearchResultsProps) {
   const { t } = useTranslation();
+  const listRef = useRef<HTMLUListElement>(null);
+  const endRef = useRef<HTMLLIElement>(null);
+
+  // Next page when the end of the list comes near. Never after a
+  // failure (that waits for the retry button) and never twice at once.
+  // Re-created after each page: if the end is still in view, the
+  // observer's first report asks for one more page.
+  useEffect(() => {
+    const root = listRef.current;
+    const end = endRef.current;
+    if (!root || !end || !hasMore || loadingMore || moreError) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) onLoadMore();
+      },
+      { root, rootMargin: `0px 0px ${PREFETCH_MARGIN_PX}px 0px` },
+    );
+    io.observe(end);
+    return () => io.disconnect();
+  }, [hasMore, loadingMore, moreError, onLoadMore, loading, results.length]);
   // Debounce play clicks: a double-tap on a slow-loading thumbnail
   // would mount two <video> elements in cascade and crash the WebView
   // before the first one had even resolved its src. 400 ms is short
@@ -131,27 +172,21 @@ export function SearchResults({ results, loading, error, onPick, onPlay }: Searc
         exit={{ opacity: 0 }}
         // The page itself never scrolls (main is overflow-hidden): the
         // list gets its own scroll so results past the screen stay reachable.
-        className="min-h-0 space-y-1.5 overflow-y-auto overscroll-contain"
+        ref={listRef}
+        // Grid like YouTube: 2 per row on a phone, 3 on a wider screen.
+        className="grid min-h-0 grid-cols-2 sm:grid-cols-3 content-start gap-x-2.5 gap-y-4 pb-2 overflow-y-auto overscroll-contain"
         aria-label={t('search.resultsLabel')}
       >
         {results.map((r) => (
-          <li
-            key={r.videoId}
-            className="flex items-stretch gap-2 sm:gap-3 rounded-lg border border-border/40 bg-card/40 p-2 transition hover:border-border hover:bg-muted/60"
-          >
+          <li key={r.videoId} className="flex min-w-0 flex-col gap-1.5">
             <button
               type="button"
               onClick={() => guardedPlay(r)}
               aria-label={t('search.play')}
               title={t('search.play')}
-              className="group/play relative aspect-video w-28 sm:w-32 shrink-0 overflow-hidden rounded-md bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="group/play relative aspect-video w-full overflow-hidden rounded-lg bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <img
-                src={r.thumbnailUrl}
-                alt=""
-                loading="lazy"
-                className="size-full object-cover"
-              />
+              <GridThumbnail result={r} />
               {r.durationSeconds != null && (
                 <span className="absolute bottom-1 right-1 rounded bg-black/75 px-1 py-0.5 text-[10px] font-medium tabular-nums text-white">
                   {formatDuration(r.durationSeconds)}
@@ -167,42 +202,83 @@ export function SearchResults({ results, loading, error, onPick, onPlay }: Searc
               </div>
             </button>
 
-            <button
-              type="button"
-              onClick={() => onPick(r)}
-              aria-label={t('search.downloadThis')}
-              title={t('search.downloadThis')}
-              className="flex min-w-0 flex-1 flex-col justify-between py-0.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
-            >
-              <div className="line-clamp-2 text-sm font-medium leading-snug">{r.title}</div>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                {r.channel && <span className="truncate">{r.channel}</span>}
-                {(r.viewCount != null || r.published) && <span aria-hidden>·</span>}
-                {r.viewCount != null && (
-                  <span className="tabular-nums">
-                    {t('search.viewCount', { count: r.viewCount, formatted: formatCount(r.viewCount) })}
-                  </span>
-                )}
-                {r.published && (
-                  <>
-                    {r.viewCount != null && <span aria-hidden>·</span>}
-                    <span>{r.published}</span>
-                  </>
-                )}
-              </div>
-            </button>
+            <div className="flex min-w-0 items-start gap-0.5">
+              <button
+                type="button"
+                onClick={() => onPick(r)}
+                aria-label={t('search.downloadThis')}
+                title={t('search.downloadThis')}
+                className="flex min-w-0 flex-1 flex-col gap-0.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
+              >
+                <div className="line-clamp-2 text-sm font-medium leading-snug">{r.title}</div>
+                {r.channel && <div className="truncate text-xs text-muted-foreground">{r.channel}</div>}
+                <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+                  {r.viewCount != null && (
+                    <span className="tabular-nums">
+                      {t('search.viewCount', { count: r.viewCount, formatted: formatCount(r.viewCount) })}
+                    </span>
+                  )}
+                  {r.published && (
+                    <>
+                      {r.viewCount != null && <span aria-hidden>·</span>}
+                      <span>{r.published}</span>
+                    </>
+                  )}
+                </div>
+              </button>
 
-            <ResultActions
-              result={r}
-              onDownload={() => onPick(r)}
-              onWatch={() => guardedPlay(r)}
-              onCopyUrl={() => void copyUrl(r)}
-              onOpenYoutube={() => void openYoutube(r)}
-            />
+              <ResultActions
+                result={r}
+                onDownload={() => onPick(r)}
+                onWatch={() => guardedPlay(r)}
+                onCopyUrl={() => void copyUrl(r)}
+                onOpenYoutube={() => void openYoutube(r)}
+              />
+            </div>
           </li>
         ))}
+        <li
+          ref={endRef}
+          className="col-span-full flex min-h-12 items-center justify-center text-xs text-muted-foreground"
+        >
+          {loadingMore ? (
+            <span className="flex items-center gap-2">
+              <Loader2 className="size-4 animate-spin" />
+              {t('search.loadingMore')}
+            </span>
+          ) : moreError ? (
+            <span className="flex items-center gap-2">
+              {t('search.loadMoreFailed')}
+              <Button type="button" variant="ghost" size="sm" onClick={onLoadMore}>
+                <RotateCw className="size-4" />
+                {t('search.retry')}
+              </Button>
+            </span>
+          ) : hasMore ? null : (
+            <span>{t('search.end')}</span>
+          )}
+        </li>
       </motion.ul>
     </AnimatePresence>
+  );
+}
+
+/** 320×180 picture for the grid: light on memory even with a long
+ *  list. Falls back to the search's own picture if it is missing. */
+function GridThumbnail({ result }: { result: SearchResult }) {
+  const small = `https://i.ytimg.com/vi/${encodeURIComponent(result.videoId)}/mqdefault.jpg`;
+  const [src, setSrc] = useState(small);
+  return (
+    <img
+      src={src}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      onError={() => {
+        if (src !== result.thumbnailUrl) setSrc(result.thumbnailUrl);
+      }}
+      className="size-full object-cover"
+    />
   );
 }
 

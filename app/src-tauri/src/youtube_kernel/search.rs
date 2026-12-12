@@ -32,7 +32,68 @@ pub async fn search(query: &str, limit: usize) -> Result<Vec<SearchResult>, Stri
     if q.is_empty() {
         return Ok(Vec::new());
     }
+    let json = post_search(|ctx| {
+        json!({
+            "context": ctx,
+            "query": q,
+            "params": FILTER_VIDEOS_ONLY,
+        })
+    })
+    .await?;
+    Ok(parse_results(&json, limit))
+}
 
+/// One page of results plus the token that asks YouTube for the next
+/// one (None once YouTube has nothing more).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchPage {
+    pub results: Vec<SearchResult>,
+    pub continuation: Option<String>,
+}
+
+// A real token is a few hundred URL-safe base64 chars; anything else
+// is refused before it reaches the network.
+const MAX_CONTINUATION_LEN: usize = 4096;
+
+fn valid_continuation(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= MAX_CONTINUATION_LEN
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=' | b'%'))
+}
+
+/// First page (continuation None) or a following page of a search.
+pub async fn search_page(query: &str, continuation: Option<&str>) -> Result<SearchPage, String> {
+    let json = match continuation {
+        Some(token) => {
+            if !valid_continuation(token) {
+                return Err("invalid continuation token".to_string());
+            }
+            post_search(|ctx| json!({ "context": ctx, "continuation": token })).await?
+        }
+        None => {
+            let q = query.trim();
+            if q.is_empty() {
+                return Ok(SearchPage { results: Vec::new(), continuation: None });
+            }
+            post_search(|ctx| {
+                json!({
+                    "context": ctx,
+                    "query": q,
+                    "params": FILTER_VIDEOS_ONLY,
+                })
+            })
+            .await?
+        }
+    };
+    Ok(parse_page(&json))
+}
+
+// Sends one search request with the WEB client. `make_body` receives
+// the client context and returns the full JSON body.
+async fn post_search(make_body: impl FnOnce(Value) -> Value) -> Result<Value, String> {
     // WEB client returns the richest renderer (channel + views +
     // publishedTimeText). Search doesn't go through signature
     // cipher so the WEB-specific drawbacks don't apply.
@@ -43,19 +104,15 @@ pub async fn search(query: &str, limit: usize) -> Result<Vec<SearchResult>, Stri
         .build()
         .map_err(|e| format!("could not build http client: {e}"))?;
 
-    let body = json!({
-        "context": {
-            "client": {
-                "clientName": client.name,
-                "clientVersion": client.version,
-                "hl": "en",
-                "gl": "US",
-                "userAgent": client.user_agent,
-            }
-        },
-        "query": q,
-        "params": FILTER_VIDEOS_ONLY,
-    });
+    let body = make_body(json!({
+        "client": {
+            "clientName": client.name,
+            "clientVersion": client.version,
+            "hl": "en",
+            "gl": "US",
+            "userAgent": client.user_agent,
+        }
+    }));
 
     let endpoint = if client.api_key.is_empty() {
         UNKEYED_ENDPOINT.to_string()
@@ -77,12 +134,54 @@ pub async fn search(query: &str, limit: usize) -> Result<Vec<SearchResult>, Stri
         return Err(format!("youtube returned status {}", resp.status()));
     }
 
-    let json: Value = resp
-        .json()
+    resp.json()
         .await
-        .map_err(|e| format!("could not parse youtube search response: {e}"))?;
+        .map_err(|e| format!("could not parse youtube search response: {e}"))
+}
 
-    Ok(parse_results(&json, limit))
+// The first page keeps its sections under twoColumnSearchResultsRenderer;
+// a following page under onResponseReceivedCommands[].appendContinuationItemsAction.
+// Both hold the same kind of list: itemSectionRenderer blocks of videos
+// and, last, a continuationItemRenderer with the next token.
+fn parse_page(json: &Value) -> SearchPage {
+    let mut sections: Vec<&Value> = Vec::new();
+    if let Some(arr) = json
+        .pointer("/contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents")
+        .and_then(Value::as_array)
+    {
+        sections.extend(arr);
+    }
+    if let Some(cmds) = json.get("onResponseReceivedCommands").and_then(Value::as_array) {
+        for cmd in cmds {
+            if let Some(arr) = cmd
+                .pointer("/appendContinuationItemsAction/continuationItems")
+                .and_then(Value::as_array)
+            {
+                sections.extend(arr);
+            }
+        }
+    }
+
+    let mut results = Vec::new();
+    let mut continuation = None;
+    for section in sections {
+        if let Some(items) = section.pointer("/itemSectionRenderer/contents").and_then(Value::as_array) {
+            results.extend(
+                items
+                    .iter()
+                    .filter_map(|item| item.get("videoRenderer"))
+                    .filter_map(parse_video_renderer),
+            );
+        } else if let Some(token) = section
+            .pointer("/continuationItemRenderer/continuationEndpoint/continuationCommand/token")
+            .and_then(Value::as_str)
+        {
+            if valid_continuation(token) {
+                continuation = Some(token.to_string());
+            }
+        }
+    }
+    SearchPage { results, continuation }
 }
 
 fn parse_results(json: &Value, limit: usize) -> Vec<SearchResult> {
@@ -256,6 +355,56 @@ mod tests {
         assert_eq!(r.view_count, Some(1000));
         assert_eq!(r.published.as_deref(), Some("2 days ago"));
         assert!(r.thumbnail_url.ends_with("hqdefault.jpg"));
+    }
+
+    #[test]
+    fn parse_page_reads_first_page_and_token() {
+        let v: Value = serde_json::from_str(
+            r#"{"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[
+                {"itemSectionRenderer":{"contents":[
+                    {"videoRenderer":{"videoId":"a1","title":{"simpleText":"A"}}},
+                    {"shelfRenderer":{}},
+                    {"videoRenderer":{"videoId":"a2","title":{"simpleText":"B"}}}
+                ]}},
+                {"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"next-page_token%3D"}}}}
+            ]}}}}}"#,
+        )
+        .unwrap();
+        let p = parse_page(&v);
+        let ids: Vec<_> = p.results.iter().map(|r| r.video_id.as_str()).collect();
+        assert_eq!(ids, ["a1", "a2"]);
+        assert_eq!(p.continuation.as_deref(), Some("next-page_token%3D"));
+    }
+
+    #[test]
+    fn parse_page_reads_following_page() {
+        let v: Value = serde_json::from_str(
+            r#"{"onResponseReceivedCommands":[{"appendContinuationItemsAction":{"continuationItems":[
+                {"itemSectionRenderer":{"contents":[{"videoRenderer":{"videoId":"b1","title":{"simpleText":"C"}}}]}}
+            ]}}]}"#,
+        )
+        .unwrap();
+        let p = parse_page(&v);
+        assert_eq!(p.results.len(), 1);
+        assert_eq!(p.results[0].video_id, "b1");
+        assert!(p.continuation.is_none());
+    }
+
+    #[test]
+    fn parse_page_is_empty_on_unexpected_shape() {
+        let v: Value = serde_json::from_str(r#"{"foo":"bar"}"#).unwrap();
+        let p = parse_page(&v);
+        assert!(p.results.is_empty());
+        assert!(p.continuation.is_none());
+    }
+
+    #[test]
+    fn continuation_tokens_are_checked() {
+        assert!(valid_continuation("next-page_token%3D"));
+        assert!(!valid_continuation(""));
+        assert!(!valid_continuation("abc def"));
+        assert!(!valid_continuation("a/b"));
+        assert!(!valid_continuation(&"a".repeat(MAX_CONTINUATION_LEN + 1)));
     }
 
     #[test]

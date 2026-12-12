@@ -46,6 +46,12 @@ export interface SearchResult {
   published: string | null;
 }
 
+/** Mirrors youtube_kernel::search::SearchPage. `continuation` asks for the next page; null at the end. */
+export interface SearchPage {
+  results: SearchResult[];
+  continuation: string | null;
+}
+
 export interface TauriApi {
   fetchMediaInfo(url: string): Promise<MediaInfo>;
   startDownload(input: {
@@ -62,6 +68,7 @@ export interface TauriApi {
   listDownloads(): Promise<DownloadEntry[]>;
   deleteDownload(path: string): Promise<void>;
   searchYoutube(query: string, limit: number): Promise<SearchResult[]>;
+  searchYoutubePage(query: string, continuation: string | null): Promise<SearchPage>;
   getYoutubeStreamUrl(videoId: string): Promise<string>;
   getYoutubeNativeStream(videoId: string): Promise<{ url: string; userAgent: string }>;
   getYoutubeRelayStreams(videoId: string): Promise<{ videoUrl: string; audioUrl: string }>;
@@ -93,6 +100,8 @@ async function realApi(): Promise<TauriApi> {
     listDownloads: () => invoke('list_downloads'),
     deleteDownload: (path) => invoke('delete_download', { path }),
     searchYoutube: (query, limit) => invoke('search_youtube', { query, limit }),
+    searchYoutubePage: (query, continuation) =>
+      invoke('search_youtube_page', { query, continuation }),
     getYoutubeStreamUrl: (videoId) => invoke('get_youtube_stream_url', { videoId }),
     getYoutubeNativeStream: (videoId) => invoke('get_youtube_native_stream', { videoId }),
     getYoutubeRelayStreams: (videoId) => invoke('get_youtube_relay_streams', { videoId }),
