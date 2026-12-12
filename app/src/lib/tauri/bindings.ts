@@ -52,6 +52,22 @@ export interface SearchPage {
   continuation: string | null;
 }
 
+/** Mirrors youtube_kernel::search::PlaylistResult — keep field names in sync. */
+export interface PlaylistResult {
+  playlistId: string;
+  title: string;
+  channel: string;
+  /** From YouTube's "46 videos" badge; null when it had none. */
+  videoCount: number | null;
+  thumbnailUrl: string;
+}
+
+/** Mirrors youtube_kernel::search::PlaylistSearchPage. */
+export interface PlaylistSearchPage {
+  results: PlaylistResult[];
+  continuation: string | null;
+}
+
 export interface TauriApi {
   fetchMediaInfo(url: string): Promise<MediaInfo>;
   startDownload(input: {
@@ -69,6 +85,8 @@ export interface TauriApi {
   deleteDownload(path: string): Promise<void>;
   searchYoutube(query: string, limit: number): Promise<SearchResult[]>;
   searchYoutubePage(query: string, continuation: string | null): Promise<SearchPage>;
+  searchYoutubePlaylistsPage(query: string, continuation: string | null): Promise<PlaylistSearchPage>;
+  getYoutubePlaylistPage(playlistId: string, continuation: string | null): Promise<SearchPage>;
   getYoutubeStreamUrl(videoId: string): Promise<string>;
   getYoutubeNativeStream(videoId: string): Promise<{ url: string; userAgent: string }>;
   getYoutubeRelayStreams(videoId: string): Promise<{ videoUrl: string; audioUrl: string }>;
@@ -102,6 +120,10 @@ async function realApi(): Promise<TauriApi> {
     searchYoutube: (query, limit) => invoke('search_youtube', { query, limit }),
     searchYoutubePage: (query, continuation) =>
       invoke('search_youtube_page', { query, continuation }),
+    searchYoutubePlaylistsPage: (query, continuation) =>
+      invoke('search_youtube_playlists_page', { query, continuation }),
+    getYoutubePlaylistPage: (playlistId, continuation) =>
+      invoke('get_youtube_playlist_page', { playlistId, continuation }),
     getYoutubeStreamUrl: (videoId) => invoke('get_youtube_stream_url', { videoId }),
     getYoutubeNativeStream: (videoId) => invoke('get_youtube_native_stream', { videoId }),
     getYoutubeRelayStreams: (videoId) => invoke('get_youtube_relay_streams', { videoId }),
